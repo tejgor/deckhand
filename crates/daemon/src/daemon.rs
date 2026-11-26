@@ -115,7 +115,7 @@
 //! | `handleRequest.agent-versions` | agents.rs | `Daemon::handle_agent_versions` | D5 |
 //! | `DRAFT_WAIT_MS` | hooks.rs | `DRAFT_WAIT` | D5 |
 //! | `DRAFT_SETTLE_MS` | hooks.rs | `DRAFT_SETTLE` | D5 |
-//! | `AGENT_PROMPT_PATTERN` | hooks.rs | `AGENT_PROMPT_PATTERN` | D5 |
+//! | `AGENT_PROMPT_PATTERN` | hooks.rs | `AGENT_PROMPT_PATTERN` (matched below the last input line: `shows_agent_prompt`) | D5 |
 //! | `execFileAsync` | hooks.rs | `drop: promisify(execFile) for notify; deckhand_sys::proc::exec does that` | D5 |
 //! | `handleAgentHook` | hooks.rs | `Daemon::handle_agent_hook` | D5 |
 //! | `markAnswered` | hooks.rs | `Daemon::mark_answered` | D5 |

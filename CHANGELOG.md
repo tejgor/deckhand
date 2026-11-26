@@ -18,6 +18,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 ### Fixed
 
 - **Messages no longer wait forever on text you deleted**: text typed into a session and removed with backspace, `esc` or a word delete, or a letter typed into a menu, held its messages until you pressed Enter, for days if you never did. Deckhand now follows what you typed key by key (deleting it all releases the message at once), and unsent text holds a message for at most 5 minutes after your last key, unless your last words are still on the session's screen. Needs a daemon restart. See [Messages between sessions](docs/features.md#messages-between-sessions).
+- **A prompt starting `1.` no longer reads as a menu**: Claude shows your earlier prompts in its transcript (`❯ 1. b`), and a session whose screen still showed one held its messages as *showing a menu*, and didn't count what you typed into it as unsent text. A menu or question now counts only below the session's input line, where a real one replaces it; the same check decides when a task draft is typed. Needs a daemon restart.
 - **`m` on a sub-session in its parent's worktree**: it said *Not in a worktree, so there is nothing to merge*, although `m` on the parent worked. It now merges the worktree the sub-session works in. Needs a daemon restart (`deckhand restart`).
 
 ### Upgrading

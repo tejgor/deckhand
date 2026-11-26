@@ -90,9 +90,34 @@ pub(crate) fn agent_input(data: &str) -> Map<String, Value> {
     payload
 }
 
-/// TS: `AGENT_PROMPT_PATTERN.test(screen)`.
+/// TS: `AGENT_PROMPT_PATTERN.test(screen)`, on what the screen shows below its last input line only (not in the TS).
+///
+/// An agent echoes your earlier prompts in its transcript (`❯ 1. b` for a reply that started `1. b`), above the input
+/// it is idle at; a real menu or question replaces the input. So the pattern counts only below the last line where the
+/// agent takes typing ([`is_input_line`]).
 pub fn shows_agent_prompt(screen: &str) -> bool {
-    AGENT_PROMPT.is_match(screen)
+    let mut below = screen;
+    let mut rest = screen;
+    while !rest.is_empty() {
+        let (line, next) = rest.split_once('\n').unwrap_or((rest, ""));
+        if is_input_line(line) {
+            below = next;
+        }
+        rest = next;
+    }
+    AGENT_PROMPT.is_match(below)
+}
+
+/// Not in the TS: a line where the agent takes typing: a prompt glyph (`❯`, `›`, `>`), after a box border (`│`) if any,
+/// not followed by a numbered option (`❯ 1. Yes` is a menu's choice, or a prompt you sent, echoed).
+fn is_input_line(line: &str) -> bool {
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || c == '│');
+    let Some(after) = line.strip_prefix(['❯', '›', '>']) else {
+        return false;
+    };
+    let after = after.trim_start();
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    !(digits > 0 && after[digits..].starts_with('.'))
 }
 
 /// TS: handleRequest `input`'s draft check: the data, without escape sequences, contains a letter (`/\p{L}/u`).
@@ -712,6 +737,39 @@ pub(crate) mod tests {
         assert!(!shows_agent_prompt("❯ 1.\u{85}"));
         assert!(!shows_agent_prompt("do you tru\u{17F}t"));
         assert!(!shows_agent_prompt("\u{85}❯ 1. a"));
+    }
+
+    /// A Claude screen at its input, below the reply to a prompt you started with `1.`, which it echoes as `❯ 1. b`.
+    const ECHOED_ANSWER: &str = "❯ 1. b\n  2. not yet and backfill has not run.\n\n⏺ Got it: archive, option b.\n\n\
+✻ Cogitated for 42s · done 2:59 PM\n\n──────────────── dh-class-field ─\n❯ \n────────────────\n  ? for shortcuts";
+
+    #[test]
+    fn a_numbered_prompt_you_sent_is_not_taken_for_a_menu() {
+        assert!(!shows_agent_prompt(ECHOED_ANSWER));
+        // With text in the input, or in the old boxed input, the same.
+        assert!(!shows_agent_prompt(
+            &ECHOED_ANSWER.replace("❯ \n", "❯ and the memory page\n")
+        ));
+        assert!(!shows_agent_prompt(
+            "> 1. b\n  2. not yet\n\n⏺ Got it.\n╭───────╮\n│ >     │\n╰───────╯"
+        ));
+        // Words of a trust prompt in the transcript above the input don't count either.
+        assert!(!shows_agent_prompt(
+            "⏺ It asks: do you trust the files in this folder?\n❯ \n"
+        ));
+        // A real menu or question replaces the input: still one, its choice included.
+        assert!(shows_agent_prompt(
+            &format!(
+                "{ECHOED_ANSWER}\n⏺ Bash(npm test)\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel"
+            )
+            .replace("❯ \n", "")
+        ));
+        assert!(shows_agent_prompt(
+            "Do you trust the files in this folder?\n\n❯ 1. Yes, proceed\n  2. No, exit\n\nEnter to confirm"
+        ));
+        assert!(shows_agent_prompt(
+            "› 1. Yes, proceed\n  2. No\n\nPress enter to confirm"
+        ));
     }
 
     #[test]

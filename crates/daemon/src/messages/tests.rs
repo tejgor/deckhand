@@ -1392,3 +1392,38 @@ fn a_held_message_says_why_and_the_log_says_when_that_changes() {
         assert!(!file.contains("heldReason"), "{file}");
     });
 }
+
+/// A Claude screen idle at its input (holding `input`), under a prompt you sent that started `1. b`, which it echoes.
+fn under_an_echoed_answer(input: &str) -> String {
+    format!(
+        "❯ 1. b\n  2. not yet\n\n⏺ Got it: option b.\n\n──────── dh-class-field ─\n❯ {input}\n────────\n  ? for shortcuts"
+    )
+}
+
+#[test]
+fn a_numbered_prompt_echoed_above_the_input_is_no_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (b, mut fake) = running(&daemon, "b", "class-field", None).await;
+        // What you type there goes to the input, so it holds the queue.
+        *b.screen.borrow_mut() = Some(under_an_echoed_answer(""));
+        daemon.messages_on_input("b", "and the memory page");
+        assert_eq!(b.inbox.unsent.borrow().count, 19);
+        *b.screen.borrow_mut() = Some(under_an_echoed_answer("and the memory page"));
+        b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
+        let id = send_ok(&daemon, send("b", "Plan approved", None, None))
+            .await
+            .message
+            .id;
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &id), Some(HeldReasonKind::UnsentText));
+        // Sent: the message is typed, not held as a menu.
+        daemon.messages_on_input("b", "\r");
+        *b.screen.borrow_mut() = Some(under_an_echoed_answer(""));
+        b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
+        daemon.pump_messages("b");
+        assert!(fake.delivered().await.ends_with("\nPlan approved"));
+    });
+}
