@@ -129,7 +129,7 @@ fn app_props(
     let on_active = saver.clone();
     let on_session_tab = saver.clone();
     let on_collapsed = saver.clone();
-    let on_hidden = saver.clone();
+    let on_levels = saver.clone();
     let on_view = saver.clone();
     let on_exited = saver.clone();
     let view = Rc::clone(&round_trip.terminal_view);
@@ -143,6 +143,7 @@ fn app_props(
         initial_session_tabs: Some(state.session_tabs.clone()),
         initial_collapsed_session_ids: Some(state.collapsed_session_ids.clone()),
         initial_hidden_exited_session_ids: Some(state.hidden_exited_session_ids.clone()),
+        initial_collapse_levels: Some(state.collapse_levels.clone()),
         initial_session_filter: Some(state.session_filter),
         initial_session_query: Some(state.session_query.clone()),
         initial_session_view: state.session_view,
@@ -180,8 +181,12 @@ fn app_props(
             on_collapsed_session_ids_change: Some(Box::new(move |session_ids| {
                 on_collapsed.update(|state| state.collapsed_session_ids = session_ids.to_vec());
             })),
-            on_hidden_exited_session_ids_change: Some(Box::new(move |session_ids| {
-                on_hidden.update(|state| state.hidden_exited_session_ids = session_ids.to_vec());
+            on_collapse_levels_change: Some(Box::new(move |levels| {
+                on_levels.update(|state| {
+                    state.collapse_levels = levels.clone();
+                    // The older list of hidden sub-sessions was read into these once.
+                    state.hidden_exited_session_ids.clear();
+                });
             })),
             on_collapsed_task_steps_change: Some(Box::new(move |task_ids| {
                 *collapsed_steps.borrow_mut() = task_ids.to_vec();

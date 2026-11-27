@@ -189,6 +189,15 @@ string_union!(
 );
 
 string_union!(
+    /// Not in the TS: what a partly collapsed parent hides of its sub-sessions (`c`): the exited ones, or the exited
+    /// and done ones. Collapsed whole is `collapsedSessionIds`.
+    CollapseLevel {
+        Exited = "exited",
+        Done = "done",
+    }
+);
+
+string_union!(
     /// Not in the TS: how the sidebar lists sessions: in your own order (the default), or in sections by state.
     SessionView {
         State = "state",
@@ -209,6 +218,7 @@ pub struct UiState {
     pub sidebar_width: Option<JsNumber>,
     pub session_tabs: IndexMap<String, RightPaneTab>,
     pub collapsed_session_ids: Vec<String>,
+    /// Legacy: the exited sub-sessions an older Deckhand hid (`c`). Read once, as `Exited` on their parents.
     pub hidden_exited_session_ids: Vec<String>,
     /// Session ID -> when you last detached from its agent. Legacy: kept as read and written back, but no longer
     /// recorded or consulted; the daemon keeps when a reply was read (the session's `replyReadAt`).
@@ -217,6 +227,10 @@ pub struct UiState {
     pub session_view: Option<SessionView>,
     /// Not in the TS: the state view's Exited section is folded (`c`); written only when it is.
     pub exited_collapsed: Option<bool>,
+    /// Not in the TS: parents whose sub-sessions are partly collapsed (`c`), and what they hide; written only when
+    /// there are some.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub collapse_levels: IndexMap<String, CollapseLevel>,
 }
 
 impl Default for UiState {
@@ -312,6 +326,18 @@ impl UiState {
                 .and_then(Value::as_str)
                 .and_then(|text| SessionView::ALL.iter().copied().find(|view| view.as_str() == text)),
             exited_collapsed: (value.get("exitedCollapsed") == Some(&Value::Bool(true))).then_some(true),
+            collapse_levels: entries("collapseLevels")
+                .into_iter()
+                .filter_map(|(id, level)| {
+                    let level = level.as_str()?;
+                    let level = CollapseLevel::ALL
+                        .iter()
+                        .copied()
+                        .find(|known| known.as_str() == level)?;
+                    Some((id, level))
+                })
+                .take(10_000)
+                .collect(),
         }
     }
 }
@@ -343,6 +369,14 @@ mod tests {
             r#"{"sessionFilter":"exited","sessionQuery":"","sidebarWidth":31,"sessionTabs":{"a":"git"},"collapsedSessionIds":["x"],"hiddenExitedSessionIds":[],"readReplies":{"s":"t"}}"#
         );
         assert_eq!(js_prefix("ab\u{1F600}c", 3), "ab");
+        // Partly collapsed parents: unknown levels are dropped, and none at all is not written.
+        let levels = UiState::normalize(&serde_json::json!({
+            "collapseLevels": {"p": "done", "q": "exited", "r": "all", "s": 1}
+        }));
+        assert_eq!(
+            to_ts_json(&levels).unwrap(),
+            r#"{"sessionFilter":"active","sessionQuery":"","sessionTabs":{},"collapsedSessionIds":[],"hiddenExitedSessionIds":[],"readReplies":{},"collapseLevels":{"p":"done","q":"exited"}}"#
+        );
         assert_eq!(js_prefix("ab\u{1F600}c", 4), "ab\u{1F600}");
     }
 

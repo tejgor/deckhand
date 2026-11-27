@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use deckhand_client::live::KillOptions;
 use deckhand_core::display::display_session_title;
 use deckhand_core::jsstr::{js_len, js_trim};
 use deckhand_core::key::Input;
@@ -12,7 +13,8 @@ use deckhand_core::session_features::{
     filter_session_list, session_blocked, session_has_unread_reply, session_needs_attention,
 };
 use deckhand_core::session_order::{
-    parent_of, place_session, session_descendants, session_has_children, sort_sessions_for_sidebar, step_placement,
+    parent_of, partly_collapsed_hidden, place_session, session_descendants, session_has_children,
+    sort_sessions_for_sidebar, step_placement,
 };
 use deckhand_core::session_sections::{TimeOrder, session_section};
 use deckhand_core::workspace::{no_workspace_reason, workspace_key};
@@ -21,9 +23,11 @@ use deckhand_protocol::data::{
     AttachTarget, AttentionState, DevRecord, MoveDirection, ProjectInfo, RestartMode, RightPaneTab, SessionRecord,
     SessionStatus, SetupState, WorktreeMode,
 };
-use deckhand_protocol::records::{AppConfig, SessionFilter, SessionView};
+use deckhand_protocol::records::{AppConfig, CollapseLevel, SessionFilter, SessionView};
 use deckhand_sys::desktop::open_in_editor;
 use deckhand_sys::storage::update_app_config;
+use futures::FutureExt;
+use indexmap::IndexMap;
 
 use crate::app::layout::{SIDEBAR_PERCENT_STEP, measure_sidebar, normalize_sidebar_percent};
 use crate::app::modes::{action_picker, confirm, create, filter, workspace_info};
@@ -183,7 +187,7 @@ pub static KEYMAP: Keymap = &[
     },
     Binding {
         keys: &[KeySpec::Char("c")],
-        action: "collapse / expand sub-sessions (sections by state: fold the Exited section)",
+        action: "sub-sessions: hide exited, hide done, collapse, expand (sections by state: fold Exited)",
         help: HelpRef::Topic("Find & organize"),
     },
     Binding {
@@ -224,6 +228,11 @@ pub static KEYMAP: Keymap = &[
     Binding {
         keys: &[KeySpec::Char(" ")],
         action: "mark done",
+        help: HelpRef::Topic("Sessions"),
+    },
+    Binding {
+        keys: &[KeySpec::Char("y")],
+        action: "do the same to its sub-sessions (when offered)",
         help: HelpRef::Topic("Sessions"),
     },
     Binding {
@@ -280,6 +289,21 @@ pub fn handle_browse(app: &mut App, input: &Input) {
     let key = &input.key;
     let text = input.input.as_str();
     let armed = app.browse.press_again.take();
+    // Not in the TS: y does to the sub-sessions what was just done to their parent, while the status line offers it;
+    // any other key lets the offer go and does what it does.
+    let offer = app
+        .browse
+        .cascade
+        .take()
+        .filter(|offer| app.messages.status_message.as_deref() == Some(offer.status.as_str()));
+    if let Some(offer) = offer {
+        if text == "y" {
+            apply_cascade(app, &offer);
+            return;
+        }
+        // The offer's line stays until a key answers it.
+        app.set_status(None);
+    }
     // Tab / ] next tab, Shift+Tab / [ previous.
     if key.tab || text == "[" || text == "]" {
         let step = if (key.tab && key.shift) || text == "[" {
@@ -820,9 +844,87 @@ pub fn toggle_exited_section(app: &mut App) {
     ));
 }
 
-/// TS `toggleSelectedCollapse` (c): hide exited children → collapse → expand. Not in the TS: a session whose
-/// sub-sessions have all exited collapses at once (hiding them would look the same, with ▾ still showing); a search
-/// or a filter that lists only matches shows every one, and says so.
+/// Not in the TS: how a parent lists its sub-sessions (`c` steps through them in this order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fold {
+    /// Every sub-session listed (`▾`).
+    Open,
+    /// The exited ones hidden, or the exited and done ones (`▾ … +N`).
+    Partly(CollapseLevel),
+    /// Collapsed whole (`▸ … +N`).
+    Whole,
+}
+
+const FOLDS: [Fold; 4] = [
+    Fold::Open,
+    Fold::Partly(CollapseLevel::Exited),
+    Fold::Partly(CollapseLevel::Done),
+    Fold::Whole,
+];
+
+fn fold_of(app: &App, id: &str) -> Fold {
+    if app.browse.collapsed_session_ids.contains(id) {
+        Fold::Whole
+    } else {
+        app.browse
+            .collapse_levels
+            .get(id)
+            .map_or(Fold::Open, |level| Fold::Partly(*level))
+    }
+}
+
+/// How many of `parent`'s sub-sessions (in `listed`) `fold` hides, as they are now.
+fn fold_hides(parent: &str, listed: &[&SessionRecord], fold: Fold) -> usize {
+    match fold {
+        Fold::Open => 0,
+        Fold::Whole => session_descendants(parent, listed).len(),
+        Fold::Partly(level) => {
+            partly_collapsed_hidden(listed, &IndexMap::from([(parent.to_owned(), level)]), None).len()
+        }
+    }
+}
+
+/// The fold after `from` that changes what is listed: a partial one that hides nothing more, or every sub-session (the
+/// whole collapse says that more plainly), is skipped.
+fn next_fold(parent: &str, listed: &[&SessionRecord], from: Fold) -> Fold {
+    let total = session_descendants(parent, listed).len();
+    let hidden_now = fold_hides(parent, listed, from);
+    let at = FOLDS.iter().position(|fold| *fold == from).unwrap_or(0);
+    (1..FOLDS.len())
+        .map(|step| FOLDS[(at + step) % FOLDS.len()])
+        .find(|fold| match fold {
+            Fold::Open => true,
+            Fold::Partly(_) => {
+                let hides = fold_hides(parent, listed, *fold);
+                hides > 0 && hides < total && hides != hidden_now
+            }
+            // Already hiding them all (their parent shows ▸): the next c shows them.
+            Fold::Whole => total != hidden_now,
+        })
+        .unwrap_or(Fold::Open)
+}
+
+/// What the next `c` does, for the status line.
+fn next_fold_hint(from: Fold, next: Fold) -> &'static str {
+    match (from, next) {
+        (_, Fold::Open) => "c shows them all",
+        (_, Fold::Partly(CollapseLevel::Exited)) => "c hides the exited ones",
+        (Fold::Partly(CollapseLevel::Exited), Fold::Partly(CollapseLevel::Done)) => "c hides the done ones too",
+        (_, Fold::Partly(CollapseLevel::Done)) => "c hides the exited and done ones",
+        (_, Fold::Whole) => "c collapses them all",
+    }
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// TS `toggleSelectedCollapse` (c). Not in the TS: steps the selected parent through showing every sub-session,
+/// hiding the exited ones, hiding the exited and done ones, and collapsing them all, skipping a step that would change
+/// nothing (or hide them all: collapsing says that). What a step hides follows the sub-sessions as they are now, so
+/// one that exits later is hidden and one resumed comes back; the selected row stays until you move off it. On a
+/// sub-session without its own, `c` acts on its parent. A search or a filter that lists only matches shows every
+/// one, and says so.
 pub fn toggle_selected_collapse(app: &mut App) {
     if !app.collapse_applied() {
         app.set_status(Some(
@@ -833,51 +935,61 @@ pub fn toggle_selected_collapse(app: &mut App) {
     let sessions = app.sessions();
     // The sub-sessions this view lists (as the sidebar's ▾ ▸): archived ones are not there.
     let listed = filter_session_list(&sessions, app.browse.session_filter, "", None);
-    let selected = app.selected_session();
-    let Some(selected) = selected.filter(|session| session_has_children(&session.id, &listed)) else {
+    let Some(selected) = app.selected_session() else {
+        return;
+    };
+    // A sub-session without its own acts on its parent.
+    let parent = if session_has_children(&selected.id, &listed) {
+        Some(selected.id.clone())
+    } else {
+        parent_of(&selected)
+            .filter(|parent| listed.iter().any(|session| session.id == *parent))
+            .map(str::to_owned)
+    };
+    let Some(parent) = parent else {
         app.set_error(Some("selected session has no sub-sessions".to_owned()));
         return;
     };
-    let descendants = session_descendants(&selected.id, &listed);
-    let descendant_ids: Vec<String> = descendants.iter().map(|session| session.id.clone()).collect();
-    let exited_ids: Vec<String> = descendants
-        .iter()
-        .filter(|session| session.status == SessionStatus::Exited)
-        .map(|session| session.id.clone())
-        .collect();
-    let selected_collapsed = app.browse.collapsed_session_ids.contains(&selected.id);
-    let exited_already_hidden = !exited_ids.is_empty()
-        && exited_ids
-            .iter()
-            .all(|id| app.browse.hidden_exited_session_ids.contains(id));
-
+    let from = fold_of(app, &parent);
+    let fold = next_fold(&parent, &listed, from);
     app.set_error(None);
-    if selected_collapsed {
-        let collapsed = &mut app.browse.collapsed_session_ids;
-        collapsed.shift_remove(&selected.id);
-        for id in &descendant_ids {
-            collapsed.shift_remove(id);
+    match fold {
+        Fold::Open => {
+            // Expanding shows the whole tree again, sub-sessions' own collapses too.
+            let descendants: Vec<String> = session_descendants(&parent, &listed)
+                .into_iter()
+                .map(|session| session.id.clone())
+                .collect();
+            for id in descendants.iter().chain(std::iter::once(&parent)) {
+                app.browse.collapsed_session_ids.shift_remove(id);
+                app.browse.collapse_levels.shift_remove(id);
+            }
         }
-        let hidden = &mut app.browse.hidden_exited_session_ids;
-        for id in &exited_ids {
-            hidden.shift_remove(id);
+        Fold::Partly(level) => {
+            app.browse.collapsed_session_ids.shift_remove(&parent);
+            app.browse.collapse_levels.insert(parent.clone(), level);
         }
-        app.set_status(Some("expanded all sub-sessions".to_owned()));
-        return;
+        Fold::Whole => {
+            app.browse.collapse_levels.shift_remove(&parent);
+            app.browse.collapsed_session_ids.insert(parent.clone());
+            // The sub-session you were on folds into its parent's row.
+            if selected.id != parent {
+                app.set_selected_id(Some(parent.clone()));
+            }
+        }
     }
-
-    if !exited_ids.is_empty() && !exited_already_hidden && exited_ids.len() < descendant_ids.len() {
-        app.browse.hidden_exited_session_ids.extend(exited_ids.iter().cloned());
-        app.set_status(Some(format!(
-            "collapsed {} exited sub-session{}",
-            exited_ids.len(),
-            if exited_ids.len() == 1 { "" } else { "s" }
-        )));
-        return;
-    }
-
-    app.browse.collapsed_session_ids.insert(selected.id.clone());
-    app.set_status(Some("collapsed all sub-sessions".to_owned()));
+    let hides = fold_hides(&parent, &listed, fold);
+    let done = match fold {
+        Fold::Open => format!(
+            "Showing all {}",
+            plural(session_descendants(&parent, &listed).len(), "sub-session")
+        ),
+        Fold::Partly(CollapseLevel::Exited) => format!("Hiding {}", plural(hides, "exited sub-session")),
+        Fold::Partly(CollapseLevel::Done) => format!("Hiding {}", plural(hides, "exited or done sub-session")),
+        Fold::Whole => format!("Collapsed {}", plural(hides, "sub-session")),
+    };
+    let next = next_fold_hint(fold, next_fold(&parent, &listed, fold));
+    app.set_status(Some(format!("{done} · {next}")));
 }
 
 /// Not in the TS: a J/K move is written this long after the last one, so a run of moves is one write.
@@ -1335,14 +1447,182 @@ pub fn toggle_selected_done(app: &mut App) {
         Ok(updated) => {
             // TS sessionsRef.current: the sessions of the last render, before this update.
             let title = display_session_title(&updated, &app.sessions());
+            let id = updated.id.clone();
             app.upsert(updated);
-            app.set_status(Some(if done {
+            let said = if done {
                 format!("Marked done: {title}")
             } else {
                 format!("No longer done: {title}")
-            }));
+            };
+            offer_cascade(app, &id, CascadeAction::Done(done), said.clone(), Some(said));
         }
         Err(error) => app.set_error(Some(error.to_string())),
+    }));
+}
+
+/// Not in the TS: what was just done to a session that `y` can also do to its sub-sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CascadeAction {
+    /// `space`: marked done (`true`) or not done.
+    Done(bool),
+    /// `A`: archived (`true`) or unarchived.
+    Archive(bool),
+    /// `backspace`: archived a finished session (its exited sub-sessions follow).
+    ArchiveExited,
+    /// `x` / `X`: stopped (forced or not), keeping every worktree.
+    Stop { force: bool },
+}
+
+/// Not in the TS: the status line's offer to do [`CascadeAction`] to `parent_id`'s sub-sessions too (`y`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CascadeOffer {
+    pub parent_id: String,
+    pub action: CascadeAction,
+    /// The status line that offers it: `y` acts only while it is shown.
+    pub status: String,
+}
+
+/// The sub-sessions of `parent_id` (every one in this repository, collapsed, hidden or archived ones too) that
+/// `action` would change, as they are now.
+fn cascade_targets(app: &App, parent_id: &str, action: CascadeAction) -> Vec<String> {
+    let sessions = app.sessions();
+    session_descendants(parent_id, &sessions)
+        .into_iter()
+        .filter(|session| {
+            let archived = truthy(session.archived_at.as_ref());
+            match action {
+                CascadeAction::Done(done) => !archived && truthy(session.done_at.as_ref()) != done,
+                CascadeAction::Archive(archive) => archived != archive,
+                CascadeAction::ArchiveExited => !archived && session.status == SessionStatus::Exited,
+                CascadeAction::Stop { .. } => session.status == SessionStatus::Running,
+            }
+        })
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+/// `count` sub-sessions, said as `action` would change them (`2 running sub-sessions`).
+fn cascade_noun(action: CascadeAction, count: usize) -> String {
+    let kind = match action {
+        CascadeAction::ArchiveExited => "exited ",
+        CascadeAction::Stop { .. } => "running ",
+        _ => "",
+    };
+    plural(count, &format!("{kind}sub-session"))
+}
+
+/// What `action` does, as a verb for the status line (`marks … done`).
+fn cascade_verb(action: CascadeAction, noun: &str) -> String {
+    match action {
+        CascadeAction::Done(true) => format!("marks {noun} done"),
+        CascadeAction::Done(false) => format!("marks {noun} not done"),
+        CascadeAction::Archive(true) | CascadeAction::ArchiveExited => format!("archives {noun}"),
+        CascadeAction::Archive(false) => format!("unarchives {noun}"),
+        CascadeAction::Stop { .. } => format!("stops {noun}"),
+    }
+}
+
+/// Not in the TS: when some of `parent_id`'s sub-sessions would change too, says `done` (what was done to it) and
+/// offers `y` to do the same to them, on a status line kept until the next key; otherwise says `alone`, if anything.
+pub fn offer_cascade(app: &mut App, parent_id: &str, action: CascadeAction, done: String, alone: Option<String>) {
+    let targets = cascade_targets(app, parent_id, action);
+    if targets.is_empty() {
+        app.browse.cascade = None;
+        if alone.is_some() {
+            app.set_status(alone);
+        }
+        return;
+    }
+    let its = format!("its {}", cascade_noun(action, targets.len()));
+    let status = format!("{done} · y {} too", cascade_verb(action, &its));
+    app.browse.cascade = Some(CascadeOffer {
+        parent_id: parent_id.to_owned(),
+        action,
+        status: status.clone(),
+    });
+    app.set_status(Some(status));
+}
+
+/// Not in the TS: `y` on an offer: does its action to the sub-sessions it would change now, one request each, and
+/// says how many it did (and the first failure).
+fn apply_cascade(app: &mut App, offer: &CascadeOffer) {
+    let Some(client) = app.client() else {
+        return;
+    };
+    let action = offer.action;
+    let targets = cascade_targets(app, &offer.parent_id, action);
+    if targets.is_empty() {
+        app.set_status(Some("Its sub-sessions need nothing more".to_owned()));
+        return;
+    }
+    let requests: Vec<_> = targets
+        .iter()
+        .map(|id| match action {
+            CascadeAction::Done(done) => client
+                .set_session_done(id, done)
+                .map(|reply| reply.map(Some))
+                .boxed_local(),
+            CascadeAction::Archive(archive) => client
+                .archive_session(id, archive)
+                .map(|reply| reply.map(Some))
+                .boxed_local(),
+            CascadeAction::ArchiveExited => client
+                .archive_session(id, true)
+                .map(|reply| reply.map(Some))
+                .boxed_local(),
+            CascadeAction::Stop { force } => client
+                .kill_session(
+                    id,
+                    KillOptions {
+                        force,
+                        ..KillOptions::default()
+                    },
+                )
+                .map(|reply| reply.map(|()| None))
+                .boxed_local(),
+        })
+        .collect();
+    let total = targets.len();
+    app.set_error(None);
+    let all = async move {
+        let mut results = Vec::with_capacity(requests.len());
+        for request in requests {
+            results.push(request.await);
+        }
+        results
+    };
+    drop(app.dispatch().spawn(all, move |app: &mut App, results| {
+        let mut failure = None;
+        let mut applied = 0;
+        for result in results {
+            match result {
+                Ok(updated) => {
+                    applied += 1;
+                    if let Some(updated) = updated {
+                        app.upsert(updated);
+                    }
+                }
+                Err(error) => {
+                    failure.get_or_insert_with(|| error.to_string());
+                }
+            }
+        }
+        let noun = if applied == total {
+            cascade_noun(action, total)
+        } else {
+            format!("{applied} of {}", cascade_noun(action, total))
+        };
+        let did = match action {
+            CascadeAction::Done(true) => format!("Marked {noun} done"),
+            CascadeAction::Done(false) => format!("Marked {noun} not done"),
+            CascadeAction::Archive(true) | CascadeAction::ArchiveExited => format!("Archived {noun}"),
+            CascadeAction::Archive(false) => format!("Unarchived {noun}"),
+            CascadeAction::Stop { .. } => format!("Stopping {noun}"),
+        };
+        match failure {
+            Some(failure) => app.set_error(Some(format!("{did}: {failure}"))),
+            None => app.set_status(Some(did)),
+        }
     }));
 }
 
@@ -1474,21 +1754,23 @@ pub fn toggle_archive(app: &mut App) {
     let archived = truthy(session.archived_at.as_ref());
     let title = display_session_title(&session, &app.sessions());
     // Archiving hides the session from the default view, so say where it went.
-    let status = if archived {
+    let said = if archived {
         format!("Unarchived {title}")
     } else {
-        format!(
-            "Archived {title}{}",
-            if app.browse.session_filter == SessionFilter::Active {
-                " · hidden here, f A shows archived sessions"
-            } else {
-                ""
-            }
-        )
+        format!("Archived {title}")
     };
+    let status = format!(
+        "{said}{}",
+        if !archived && app.browse.session_filter == SessionFilter::Active {
+            " · hidden here, f A shows archived sessions"
+        } else {
+            ""
+        }
+    );
     let reply = client.archive_session(&session.id, !archived);
     drop(app.dispatch().spawn(reply, move |app: &mut App, result| match result {
-        Ok(_) => app.set_status(Some(status)),
+        // With an offer the line is the offer: where archived sessions are shown is said without one.
+        Ok(_) => offer_cascade(app, &session.id, CascadeAction::Archive(!archived), said, Some(status)),
         Err(error) => app.set_error(Some(error.to_string())),
     }));
 }
@@ -1592,8 +1874,9 @@ pub fn archive_or_remove(app: &mut App) {
         return;
     };
     let title = display_session_title(&session, &app.sessions());
+    let said = format!("Archived {title}");
     let status = format!(
-        "Archived {title}{}",
+        "{said}{}",
         if app.browse.session_filter == SessionFilter::Active {
             " · f A shows archived sessions, where backspace removes one for good"
         } else {
@@ -1602,7 +1885,7 @@ pub fn archive_or_remove(app: &mut App) {
     );
     let reply = client.archive_session(&session.id, true);
     drop(app.dispatch().spawn(reply, move |app: &mut App, result| match result {
-        Ok(_) => app.set_status(Some(status)),
+        Ok(_) => offer_cascade(app, &session.id, CascadeAction::ArchiveExited, said, Some(status)),
         Err(error) => app.set_error(Some(error.to_string())),
     }));
 }
@@ -1893,80 +2176,82 @@ pub(crate) mod tests {
         assert_eq!(app.browse.selected_id.as_ref(), order.get(1));
     }
 
-    #[test]
-    fn c_collapses_a_session_whose_sub_sessions_have_all_exited_at_once() {
-        let (mut app, _rx) = app(AppProps {
+    fn status(app: &App) -> &str {
+        app.messages.status_message.as_deref().unwrap_or_default()
+    }
+
+    fn listed(app: &App) -> Vec<String> {
+        app.visible_sessions().into_iter().map(|s| s.id).collect()
+    }
+
+    fn sub_session(id: &str, parent: &str, status: SessionStatus, done: bool) -> SessionRecord {
+        let mut record = session(id, &id.to_uppercase(), status);
+        record.parent_session_id = Some(parent.to_owned());
+        record.done_at = done.then(|| "2026-11-27T00:00:00.000Z".to_owned());
+        record
+    }
+
+    fn in_your_order() -> App {
+        app(AppProps {
             initial_session_view: Some(SessionView::Order),
             ..AppProps::default()
-        });
-        let parent = session("p", "Parent", SessionStatus::Running);
-        let mut first = session("c1", "First", SessionStatus::Exited);
-        first.parent_session_id = Some("p".to_owned());
-        let mut second = session("c2", "Second", SessionStatus::Exited);
-        second.parent_session_id = Some("p".to_owned());
-        app.data.repo_sessions = vec![parent, first, second];
+        })
+        .0
+    }
+
+    #[test]
+    fn c_collapses_a_session_whose_sub_sessions_have_all_exited_at_once() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("c1", "p", SessionStatus::Exited, false),
+            sub_session("c2", "p", SessionStatus::Exited, false),
+        ];
         app.set_selected_id(Some("p".to_owned()));
         // Hiding the exited ones would hide them all with ▾ still showing: c collapses (▸), and the next c expands.
         handle_browse(&mut app, &text("c"));
-        assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("collapsed all sub-sessions")
-        );
+        assert_eq!(status(&app), "Collapsed 2 sub-sessions · c shows them all");
         assert!(app.browse.collapsed_session_ids.contains("p"));
-        assert!(app.browse.hidden_exited_session_ids.is_empty());
-        let order = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
-        assert_eq!(order(&app), ["p"]);
+        assert!(app.browse.collapse_levels.is_empty());
+        assert_eq!(listed(&app), ["p"]);
         handle_browse(&mut app, &text("c"));
-        assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("expanded all sub-sessions")
-        );
-        assert_eq!(order(&app), ["p", "c1", "c2"]);
+        assert_eq!(status(&app), "Showing all 2 sub-sessions · c collapses them all");
+        assert_eq!(listed(&app), ["p", "c1", "c2"]);
     }
 
     #[test]
     fn c_collapses_in_the_all_view_but_not_in_a_filter_of_matches() {
-        let (mut app, _rx) = app(AppProps {
-            initial_session_view: Some(SessionView::Order),
-            ..AppProps::default()
-        });
-        let parent = session("p", "Parent", SessionStatus::Running);
-        let mut child = session("c", "Child", SessionStatus::Running);
-        child.parent_session_id = Some("p".to_owned());
-        app.data.repo_sessions = vec![parent, child];
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("c", "p", SessionStatus::Running, false),
+        ];
         app.set_selected_id(Some("p".to_owned()));
-        let order = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
         app.browse.session_filter = SessionFilter::All;
         handle_browse(&mut app, &text("c"));
-        assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("collapsed all sub-sessions")
-        );
-        assert_eq!(order(&app), ["p"]);
+        assert_eq!(status(&app), "Collapsed 1 sub-session · c shows them all");
+        assert_eq!(listed(&app), ["p"]);
         // The running filter lists every match; c says so and leaves the collapse as it was.
         app.browse.session_filter = SessionFilter::Running;
-        assert_eq!(order(&app), ["p", "c"]);
+        assert_eq!(listed(&app), ["p", "c"]);
         handle_browse(&mut app, &text("c"));
         assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("Searches and filters show every sub-session; c collapses them in the active and all views")
+            status(&app),
+            "Searches and filters show every sub-session; c collapses them in the active and all views"
         );
         assert!(app.browse.collapsed_session_ids.contains("p"));
     }
 
     #[test]
-    fn c_hides_exited_children_then_collapses_then_expands() {
-        let (mut app, _rx) = app(AppProps {
-            initial_session_view: Some(SessionView::Order),
-            ..AppProps::default()
-        });
-        let parent = session("p", "Parent", SessionStatus::Running);
-        let mut live = session("c1", "Live child", SessionStatus::Running);
-        live.parent_session_id = Some("p".to_owned());
-        let mut done = session("c2", "Done child", SessionStatus::Exited);
-        done.parent_session_id = Some("p".to_owned());
-        let lone = session("l", "Lone", SessionStatus::Running);
-        app.data.repo_sessions = vec![parent, live, done, lone];
+    fn c_hides_exited_then_done_sub_sessions_then_collapses_then_expands() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("live", "p", SessionStatus::Running, false),
+            sub_session("exited", "p", SessionStatus::Exited, false),
+            sub_session("done", "p", SessionStatus::Running, true),
+            session("l", "Lone", SessionStatus::Running),
+        ];
         app.set_selected_id(Some("l".to_owned()));
         handle_browse(&mut app, &text("c"));
         assert_eq!(
@@ -1976,24 +2261,90 @@ pub(crate) mod tests {
         app.set_selected_id(Some("p".to_owned()));
         handle_browse(&mut app, &text("c"));
         assert_eq!(app.messages.error, None);
-        assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("collapsed 1 exited sub-session")
-        );
-        assert!(app.browse.hidden_exited_session_ids.contains("c2"));
+        assert_eq!(status(&app), "Hiding 1 exited sub-session · c hides the done ones too");
+        assert_eq!(listed(&app), ["p", "live", "done", "l"]);
         handle_browse(&mut app, &text("c"));
         assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("collapsed all sub-sessions")
+            status(&app),
+            "Hiding 2 exited or done sub-sessions · c collapses them all"
         );
-        assert!(app.browse.collapsed_session_ids.contains("p"));
+        assert_eq!(listed(&app), ["p", "live", "l"]);
         handle_browse(&mut app, &text("c"));
-        assert_eq!(
-            app.messages.status_message.as_deref(),
-            Some("expanded all sub-sessions")
-        );
+        assert_eq!(status(&app), "Collapsed 3 sub-sessions · c shows them all");
+        assert_eq!(listed(&app), ["p", "l"]);
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(status(&app), "Showing all 3 sub-sessions · c hides the exited ones");
         assert!(app.browse.collapsed_session_ids.is_empty());
-        assert!(app.browse.hidden_exited_session_ids.is_empty());
+        assert!(app.browse.collapse_levels.is_empty());
+    }
+
+    #[test]
+    fn c_skips_a_step_that_hides_nothing_more() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("live", "p", SessionStatus::Running, false),
+            sub_session("done", "p", SessionStatus::Running, true),
+        ];
+        app.set_selected_id(Some("p".to_owned()));
+        // Nothing has exited: the first c hides the done one.
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(
+            status(&app),
+            "Hiding 1 exited or done sub-session · c collapses them all"
+        );
+        assert_eq!(listed(&app), ["p", "live"]);
+    }
+
+    #[test]
+    fn a_partly_collapsed_parent_follows_its_sub_sessions_as_they_change() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("a", "p", SessionStatus::Running, false),
+            sub_session("b", "p", SessionStatus::Exited, false),
+        ];
+        app.set_selected_id(Some("p".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(listed(&app), ["p", "a"]);
+        // b resumed comes back; a exiting is hidden.
+        app.data.repo_sessions[1].status = SessionStatus::Exited;
+        app.data.repo_sessions[2].status = SessionStatus::Running;
+        assert_eq!(listed(&app), ["p", "b"]);
+        // The row you are on stays until you move off it.
+        app.set_selected_id(Some("b".to_owned()));
+        app.data.repo_sessions[2].status = SessionStatus::Exited;
+        assert_eq!(listed(&app), ["p", "b"]);
+        app.set_selected_id(Some("p".to_owned()));
+        assert_eq!(listed(&app), ["p"]);
+        // Hiding them all, the parent reads as collapsed (▸, not an open ▾ over nothing), and c shows them at once.
+        let sessions = app.sessions();
+        let hidden = app.partly_collapsed_ids(&sessions);
+        assert!(app.shown_collapsed_ids(&sessions, &hidden).contains("p"));
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(status(&app), "Showing all 2 sub-sessions · c collapses them all");
+        assert_eq!(listed(&app), ["p", "a", "b"]);
+    }
+
+    #[test]
+    fn c_on_a_sub_session_folds_its_parent() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("a", "p", SessionStatus::Running, false),
+            sub_session("b", "p", SessionStatus::Exited, false),
+        ];
+        app.set_selected_id(Some("b".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(app.browse.collapse_levels.get("p"), Some(&CollapseLevel::Exited));
+        // b is selected, so it stays listed until you move off it.
+        assert_eq!(listed(&app), ["p", "a", "b"]);
+        assert_eq!(app.browse.selected_id.as_deref(), Some("b"));
+        handle_browse(&mut app, &text("c"));
+        // Collapsing whole folds the row you were on into its parent's.
+        assert_eq!(status(&app), "Collapsed 2 sub-sessions · c shows them all");
+        assert_eq!(app.browse.selected_id.as_deref(), Some("p"));
+        assert_eq!(listed(&app), ["p"]);
     }
 
     #[test]
@@ -2624,6 +2975,113 @@ pub(crate) mod tests {
             apply(&mut app, &mut rx).await;
             assert_eq!(app.messages.status_message.as_deref(), Some("Marked read: Session 0"));
             assert!(!session_has_unread_reply(&app.sessions()[0]));
+        });
+    }
+
+    fn family(app: &mut App) {
+        app.data.repo_sessions = vec![
+            session("p", "P", SessionStatus::Running),
+            sub_session("a", "p", SessionStatus::Running, false),
+            sub_session("b", "p", SessionStatus::Exited, true),
+            sub_session("c", "a", SessionStatus::Running, false),
+        ];
+        app.data.sessions_loaded = true;
+        app.set_selected_id(Some("p".to_owned()));
+    }
+
+    #[test]
+    fn y_marks_the_sub_sessions_done_after_their_parent() {
+        local(async {
+            let (mut app, mut rx) = app(AppProps::default());
+            family(&mut app);
+            let mut daemon = Daemon::connect(&mut app);
+            handle_browse(&mut app, &text(" "));
+            let request = daemon.next().await;
+            let mut done = app.data.repo_sessions[0].clone();
+            done.done_at = Some("2026-11-27T00:00:00.000Z".to_owned());
+            daemon.ok(&request, json_of(&done)).await;
+            apply(&mut app, &mut rx).await;
+            // b is done already: the offer counts the two that are not, a grandchild included.
+            assert_eq!(status(&app), "Marked done: P · y marks its 2 sub-sessions done too");
+            // The question waits for an answer: no timer hides it.
+            crate::app::effects::run_effects(&mut app);
+            assert!(app.messages.status_timer.is_none());
+            handle_browse(&mut app, &text("y"));
+            for id in ["a", "c"] {
+                let mut request = daemon.next().await;
+                // The effects started watching the selected session's preview.
+                while request["type"] == "watch-preview" {
+                    request = daemon.next().await;
+                }
+                assert_eq!(request["type"], "set-session-done");
+                assert_eq!(request["sessionId"], id);
+                assert_eq!(request["done"], true);
+                let mut record = app.sessions().into_iter().find(|session| session.id == id).unwrap();
+                record.done_at = Some("2026-11-27T00:00:00.000Z".to_owned());
+                daemon.ok(&request, json_of(&record)).await;
+            }
+            apply(&mut app, &mut rx).await;
+            assert_eq!(status(&app), "Marked 2 sub-sessions done");
+            assert!(app.sessions().iter().all(|session| session.done_at.is_some()));
+        });
+    }
+
+    #[test]
+    fn another_key_lets_the_offer_go() {
+        local(async {
+            let (mut app, mut rx) = app(AppProps::default());
+            family(&mut app);
+            let mut daemon = Daemon::connect(&mut app);
+            handle_browse(&mut app, &text(" "));
+            let request = daemon.next().await;
+            daemon.ok(&request, json_of(&app.data.repo_sessions[0].clone())).await;
+            apply(&mut app, &mut rx).await;
+            assert!(app.browse.cascade.is_some());
+            handle_browse(&mut app, &text("j"));
+            assert!(app.browse.cascade.is_none());
+            // The offer's line goes with it, and y now does nothing: the next request is the space that follows.
+            assert_eq!(app.messages.status_message, None);
+            handle_browse(&mut app, &text("y"));
+            handle_browse(&mut app, &text("k"));
+            handle_browse(&mut app, &text(" "));
+            assert_eq!(daemon.next().await["sessionId"], "p");
+        });
+    }
+
+    #[test]
+    fn y_archives_the_sub_sessions_too_and_counts_failures() {
+        local(async {
+            let (mut app, mut rx) = app(AppProps::default());
+            family(&mut app);
+            let mut daemon = Daemon::connect(&mut app);
+            handle_browse(&mut app, &text("A"));
+            let request = daemon.next().await;
+            let mut archived = app.data.repo_sessions[0].clone();
+            archived.archived_at = Some("2026-11-27T00:00:00.000Z".to_owned());
+            daemon.ok(&request, json_of(&archived)).await;
+            apply(&mut app, &mut rx).await;
+            // y works wherever the selection is (an archived parent may have left the list).
+            app.set_selected_id(Some("b".to_owned()));
+            assert_eq!(status(&app), "Archived P · y archives its 3 sub-sessions too");
+            handle_browse(&mut app, &text("y"));
+            let mut sent = Vec::new();
+            for _ in 0..3 {
+                let request = daemon.next().await;
+                assert_eq!(request["type"], "archive-session");
+                sent.push(request["sessionId"].as_str().unwrap().to_owned());
+                if request["sessionId"] == "c" {
+                    daemon.fail(&request, "no such session").await;
+                } else {
+                    daemon.ok(&request, json_of(&archived)).await;
+                }
+            }
+            sent.sort();
+            assert_eq!(sent, ["a", "b", "c"]);
+            apply(&mut app, &mut rx).await;
+            assert_eq!(
+                app.messages.error.as_deref(),
+                Some("Archived 2 of 3 sub-sessions: no such session")
+            );
         });
     }
 

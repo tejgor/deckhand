@@ -25,9 +25,10 @@ use deckhand_protocol::data::PingResult;
 use deckhand_protocol::data::{
     AgentActivityStatus, AttentionState, DevRecord, RightPaneTab, SessionRecord, SessionStatus,
 };
-use deckhand_protocol::records::{SessionFilter, SessionView};
+use deckhand_protocol::records::{CollapseLevel, SessionFilter, SessionView};
 use deckhand_sys::async_util::{Task, spawn};
 use deckhand_sys::storage::load_app_config;
+use indexmap::IndexMap;
 
 use crate::app::event_loop::Dispatch;
 use crate::app::layout::{measure_sidebar, normalize_sidebar_percent};
@@ -126,7 +127,7 @@ pub struct EffectState {
     pub session_view: Option<SessionView>,
     pub exited_collapsed: Option<bool>,
     pub collapsed: Option<Vec<String>>,
-    pub hidden_exited: Option<Vec<String>>,
+    pub collapse_levels: Option<IndexMap<String, CollapseLevel>>,
     pub collapsed_task_steps: Option<Vec<String>>,
     pub selected_session: Option<SelectedSessionDeps>,
     /// TS `shouldAnimateStatus` at the last run (the spinner interval).
@@ -368,14 +369,18 @@ fn status_message_effect(app: &mut App) {
     }
     app.effects.status_message = Some(message.clone());
     ran(app);
-    app.messages.status_timer = message.filter(|message| !message.is_empty()).map(|message| {
-        app.connection.dispatch.after(
-            Duration::from_millis(STATUS_MESSAGE_AUTO_HIDE_MS),
-            move |app: &mut App| {
-                hide_status(app, &message);
-            },
-        )
-    });
+    // Not in the TS: a line offering `y` waits for the next key (which answers it or lets it go).
+    let offer = app.browse.cascade.as_ref().map(|offer| offer.status.as_str());
+    app.messages.status_timer = message
+        .filter(|message| !message.is_empty() && Some(message.as_str()) != offer)
+        .map(|message| {
+            app.connection.dispatch.after(
+                Duration::from_millis(STATUS_MESSAGE_AUTO_HIDE_MS),
+                move |app: &mut App| {
+                    hide_status(app, &message);
+                },
+            )
+        });
 }
 
 /// The status timer's callback: hides `message` unless another replaced it.
@@ -432,9 +437,10 @@ fn selected_id_effect(app: &mut App) {
     }
 }
 
-/// TS: the `[collapsedSessionIds]` and `[hiddenExitedSessionIds]` effects (reported to cli.ts), and the collapsed task
-/// steps.
+/// TS: the `[collapsedSessionIds]` effect (reported to cli.ts); not in the TS: the partly collapsed parents, and the
+/// collapsed task steps.
 fn collapsed_effect(app: &mut App) {
+    migrate_hidden_exited(app);
     let collapsed: Vec<String> = app.browse.collapsed_session_ids.iter().cloned().collect();
     if app.effects.collapsed.as_ref() != Some(&collapsed) {
         ran(app);
@@ -443,13 +449,15 @@ fn collapsed_effect(app: &mut App) {
         }
         app.effects.collapsed = Some(collapsed);
     }
-    let hidden: Vec<String> = app.browse.hidden_exited_session_ids.iter().cloned().collect();
-    if app.effects.hidden_exited.as_ref() != Some(&hidden) {
+    // Reported once the older list is read into them (reporting clears that list where it is kept).
+    if app.browse.legacy_hidden_exited.is_empty()
+        && app.effects.collapse_levels.as_ref() != Some(&app.browse.collapse_levels)
+    {
         ran(app);
-        if let Some(listener) = &app.props.callbacks.on_hidden_exited_session_ids_change {
-            listener(&hidden);
+        if let Some(listener) = &app.props.callbacks.on_collapse_levels_change {
+            listener(&app.browse.collapse_levels);
         }
-        app.effects.hidden_exited = Some(hidden);
+        app.effects.collapse_levels = Some(app.browse.collapse_levels.clone());
     }
     // Not in the TS: the tasks whose steps the Tasks view hides, kept across attaches.
     let steps = app.flows.tasks.collapsed_steps.clone();
@@ -459,6 +467,29 @@ fn collapsed_effect(app: &mut App) {
             listener(&steps);
         }
         app.effects.collapsed_task_steps = Some(steps);
+    }
+}
+
+/// Not in the TS: once sessions load, the exited sub-sessions an older Deckhand hid become their parents hiding
+/// exited ones (a parent already collapsed keeps what it had).
+fn migrate_hidden_exited(app: &mut App) {
+    if app.browse.legacy_hidden_exited.is_empty() || !app.data.sessions_loaded {
+        return;
+    }
+    let hidden = std::mem::take(&mut app.browse.legacy_hidden_exited);
+    for id in hidden {
+        let parent = app
+            .data
+            .repo_sessions
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.parent_session_id.clone());
+        if let Some(parent) = parent.filter(|parent| !app.browse.collapsed_session_ids.contains(parent)) {
+            app.browse
+                .collapse_levels
+                .entry(parent)
+                .or_insert(CollapseLevel::Exited);
+        }
     }
 }
 
@@ -795,8 +826,9 @@ pub fn schedule_reconnect(app: &mut App) {
     );
 }
 
-/// TS: the selection effect: until sessions load keep the persisted selection; then keep a visible one, else the
-/// first visible session (a filter matching nothing keeps it).
+/// TS: the selection effect: until sessions load keep the persisted selection; then keep a visible one. Not in the
+/// TS: when the selected session leaves the list (archived, removed, hidden by a collapse or a filter), the session
+/// listed after it before is selected, else the one before it, else the first (a filter matching nothing keeps it).
 pub fn sync_selection(app: &mut App) {
     let derived = app.derived();
     selection_effect(app, &derived);
@@ -809,7 +841,8 @@ fn selection_effect(app: &mut App, derived: &Derived) {
     if app.effects.selection_sync.as_ref() == Some(&deps) {
         return;
     }
-    app.effects.selection_sync = Some(deps);
+    // The list as it was, for the selection's neighbours there.
+    let before = app.effects.selection_sync.replace(deps).map(|(_, visible, _)| visible);
     ran(app);
     // Sessions arrive asynchronously; until then keep the persisted (or pre-attach) selection.
     if !loaded {
@@ -822,9 +855,23 @@ fn selection_effect(app: &mut App, derived: &Derived) {
         current if derived.visible.is_empty() => {
             current.filter(|id| derived.sessions.iter().any(|session| &session.id == id))
         }
-        _ => derived.visible.first().map(|session| session.id.clone()),
+        current => current
+            .and_then(|id| neighbour_still_listed(before.as_deref().unwrap_or_default(), &id, &derived.visible))
+            .or_else(|| derived.visible.first().map(|session| session.id.clone())),
     };
     app.browse.selected_id = next;
+}
+
+/// Not in the TS: the session nearest `id` in the list as it was (`before`) that `visible` still lists: the first
+/// after it, else the last before it. `None` when `before` did not list `id` or lists none of them.
+fn neighbour_still_listed(before: &[String], id: &str, visible: &[SessionRecord]) -> Option<String> {
+    let at = before.iter().position(|listed| listed == id)?;
+    let listed = |candidate: &&String| visible.iter().any(|session| &session.id == *candidate);
+    before[at + 1..]
+        .iter()
+        .find(listed)
+        .or_else(|| before[..at].iter().rev().find(listed))
+        .cloned()
 }
 
 /// TS: the pane watch effects (watch-preview always; terminal/action, git and dev while their tab is shown;
@@ -1483,6 +1530,54 @@ mod tests {
             app.data.repo_sessions.retain(|session| session.id != "b");
             run_effects(&mut app);
             assert_eq!(app.browse.selected_id.as_deref(), Some("a"));
+        });
+    }
+
+    #[test]
+    fn a_selected_session_leaving_the_list_selects_its_neighbour_not_the_first() {
+        local(async {
+            let (mut app, _rx) = app(AppProps::default());
+            app.data.repo_sessions = ["a", "b", "c", "d"]
+                .map(|id| session(id, &id.to_uppercase(), SessionStatus::Running))
+                .to_vec();
+            app.data.sessions_loaded = true;
+            app.set_selected_id(Some("c".to_owned()));
+            run_effects(&mut app);
+            // Archived (gone from the active view): the session below it.
+            app.data.repo_sessions[2].archived_at = Some("2026-11-27T00:00:00.000Z".into());
+            run_effects(&mut app);
+            assert_eq!(app.browse.selected_id.as_deref(), Some("d"));
+            // The last row goes: the session above it.
+            app.data.repo_sessions.retain(|session| session.id != "d");
+            run_effects(&mut app);
+            assert_eq!(app.browse.selected_id.as_deref(), Some("b"));
+        });
+    }
+
+    #[test]
+    fn exited_sub_sessions_an_older_deckhand_hid_become_their_parent_hiding_exited_ones() {
+        local(async {
+            let reported: Rc<RefCell<Vec<IndexMap<String, CollapseLevel>>>> = Rc::default();
+            let record = Rc::clone(&reported);
+            let (mut app, _rx) = app(AppProps {
+                initial_hidden_exited_session_ids: Some(vec!["c".to_owned(), "gone".to_owned()]),
+                callbacks: AppCallbacks {
+                    on_collapse_levels_change: Some(Box::new(move |levels| record.borrow_mut().push(levels.clone()))),
+                    ..AppCallbacks::default()
+                },
+                ..AppProps::default()
+            });
+            let mut child = session("c", "C", SessionStatus::Exited);
+            child.parent_session_id = Some("p".to_owned());
+            app.data.repo_sessions = vec![session("p", "P", SessionStatus::Running), child];
+            // Until sessions load nothing is reported, so the older list is kept where it is saved.
+            run_effects(&mut app);
+            assert!(reported.borrow().is_empty());
+            app.data.sessions_loaded = true;
+            run_effects(&mut app);
+            let expected = IndexMap::from([("p".to_owned(), CollapseLevel::Exited)]);
+            assert_eq!(reported.borrow().as_slice(), [expected]);
+            assert!(app.browse.legacy_hidden_exited.is_empty());
         });
     }
 

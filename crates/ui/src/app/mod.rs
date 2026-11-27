@@ -37,7 +37,9 @@ use deckhand_core::jsstr::js_len;
 use deckhand_core::key::{Input, Key};
 use deckhand_core::session_features::{TaskTitleOf, filter_session_list, with_reply_read};
 use deckhand_core::session_lines::line_title;
-use deckhand_core::session_order::{filter_collapsed_sessions, sort_sessions_for_sidebar};
+use deckhand_core::session_order::{
+    collapse_hides, filter_collapsed_sessions, partly_collapsed_hidden, session_descendants, sort_sessions_for_sidebar,
+};
 use deckhand_core::session_scope::sessions_in_scope;
 use deckhand_core::session_sections::{SessionSection, order_by_section, session_section};
 use deckhand_core::task_list::TaskList;
@@ -610,6 +612,39 @@ impl App {
         self.browse.session_query.is_empty() && self.collapses_in_filter() && !self.sectioned()
     }
 
+    /// Not in the TS: the sub-sessions the partly collapsed parents hide from `sessions` (the repository's, as
+    /// [`App::sessions`]), decided from how each is now; none where collapse is not applied. The selected session
+    /// stays until you move off it.
+    pub fn partly_collapsed_ids(&self, sessions: &[SessionRecord]) -> HashSet<String> {
+        if !self.collapse_applied() || self.browse.collapse_levels.is_empty() {
+            return HashSet::new();
+        }
+        let listed = filter_session_list(sessions, self.browse.session_filter, "", None);
+        partly_collapsed_hidden(
+            &listed,
+            &self.browse.collapse_levels,
+            self.browse.selected_id.as_deref(),
+        )
+    }
+
+    /// Not in the TS: the parents the sidebar draws collapsed (`▸`): those collapsed whole, and those whose every
+    /// listed sub-session is `hidden` (a partly collapsed parent that hides them all reads as collapsed, not as an
+    /// open `▾` with nothing under it).
+    pub fn shown_collapsed_ids(&self, sessions: &[SessionRecord], hidden: &HashSet<String>) -> HashSet<String> {
+        let mut collapsed: HashSet<String> = self.browse.collapsed_session_ids.iter().cloned().collect();
+        if hidden.is_empty() {
+            return collapsed;
+        }
+        let listed = filter_session_list(sessions, self.browse.session_filter, "", None);
+        for session in &listed {
+            let below = session_descendants(&session.id, &listed);
+            if !below.is_empty() && below.iter().all(|item| hidden.contains(&item.id)) {
+                collapsed.insert(session.id.clone());
+            }
+        }
+        collapsed
+    }
+
     /// Not in the TS: the filter is one that collapses sub-sessions and folds the Exited section: the active view and
     /// the all view (the others list only matches, and show every one).
     pub fn collapses_in_filter(&self) -> bool {
@@ -676,7 +711,7 @@ impl App {
             return filtered.into_iter().cloned().collect();
         }
         let collapsed: HashSet<String> = self.browse.collapsed_session_ids.iter().cloned().collect();
-        let hidden: HashSet<String> = self.browse.hidden_exited_session_ids.iter().cloned().collect();
+        let hidden = self.partly_collapsed_ids(sessions);
         filter_collapsed_sessions(&filtered, &collapsed, Some(&hidden))
             .into_iter()
             .map(|session| (**session).clone())
@@ -1212,7 +1247,10 @@ impl App {
             lineage.insert(id);
         }
         self.browse.collapsed_session_ids.retain(|id| !lineage.contains(id));
-        self.browse.hidden_exited_session_ids.retain(|id| !lineage.contains(id));
+        // Not in the TS: an ancestor that would hide the session no longer hides anything.
+        self.browse
+            .collapse_levels
+            .retain(|id, level| id == session_id || !lineage.contains(id) || !collapse_hides(target, *level));
     }
 
     /// TS `goToSession` (o on a task, enter on a worktree): reveal and select it, back to browse.

@@ -7,7 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::jsstr::locale_compare;
 use deckhand_protocol::Ordered;
-use deckhand_protocol::data::{MoveDirection, SessionRecord};
+use deckhand_protocol::data::{MoveDirection, SessionRecord, SessionStatus};
+use deckhand_protocol::records::CollapseLevel;
+use indexmap::IndexMap;
+
+use crate::session_features::session_needs_attention;
 
 /// Anything that is (or holds) a session record: `SessionRecord`, `Ordered<SessionRecord>`, or a reference to one.
 pub trait SessionLike {
@@ -306,6 +310,48 @@ pub fn filter_collapsed_sessions<'a, S: SessionLike>(
         .collect()
 }
 
+/// Not in the TS: whether a parent partly collapsed at `level` hides `session` when it is one of its sub-sessions:
+/// exited (`Exited`, however it ended), or exited or marked done (`Done`). A done one still running that needs you (a
+/// question, an unread reply) stays listed.
+pub fn collapse_hides(session: &SessionRecord, level: CollapseLevel) -> bool {
+    let exited = session.status == SessionStatus::Exited;
+    let done = session.done_at.as_deref().is_some_and(|done_at| !done_at.is_empty());
+    let hides = match level {
+        CollapseLevel::Exited => exited,
+        CollapseLevel::Done => exited || done,
+    };
+    hides && (exited || !session_needs_attention(session))
+}
+
+/// Not in the TS: the sub-sessions the partly collapsed parents (`levels`) hide, decided from how each is now, so one
+/// that exits later is hidden and one resumed is listed again. A sub-session is hidden only with everything under it
+/// (a running grandchild keeps its parent listed), and `keep` (the selected session) never is, so the row you are on
+/// stays until you move off it.
+pub fn partly_collapsed_hidden<S: SessionLike>(
+    sessions: &[S],
+    levels: &IndexMap<String, CollapseLevel>,
+    keep: Option<&str>,
+) -> HashSet<String> {
+    let mut hidden = HashSet::new();
+    for (parent, &level) in levels {
+        let descendants = session_descendants(parent, sessions);
+        for item in &descendants {
+            let session = item.session();
+            if hidden.contains(&session.id) || !collapse_hides(session, level) || Some(session.id.as_str()) == keep {
+                continue;
+            }
+            let all_hidden = session_descendants(&session.id, sessions).into_iter().all(|below| {
+                let below = below.session();
+                collapse_hides(below, level) && Some(below.id.as_str()) != keep
+            });
+            if all_hidden {
+                hidden.insert(session.id.clone());
+            }
+        }
+    }
+    hidden
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +626,85 @@ mod tests {
         let sorted = sort_sessions_for_sidebar(&list);
         assert_eq!(sorted.len(), list.len());
         assert_eq!(sorted.last().map(|item| item.id.as_str()), Some("s199999"));
+    }
+
+    fn child(id: &str, parent: &str, status: &str, done: bool) -> SessionRecord {
+        let mut record: SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "program": "claude", "command": "claude", "cwd": "/r", "repoRoot": "/r",
+            "status": status, "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+        }))
+        .unwrap();
+        record.parent_session_id = (!parent.is_empty()).then(|| parent.to_owned());
+        record.done_at = done.then(|| "2026-11-27T00:00:00.000Z".to_owned());
+        record
+    }
+
+    fn hidden_ids(sessions: &[SessionRecord], level: CollapseLevel, keep: Option<&str>) -> Vec<String> {
+        let levels = IndexMap::from([("p".to_owned(), level)]);
+        let mut ids: Vec<String> = partly_collapsed_hidden(sessions, &levels, keep).into_iter().collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_partly_collapsed_parent_hides_exited_then_done_sub_sessions_as_they_are_now() {
+        let mut sessions = vec![
+            child("p", "", "running", false),
+            child("exited", "p", "exited", false),
+            child("done", "p", "running", true),
+            child("working", "p", "running", false),
+        ];
+        assert_eq!(hidden_ids(&sessions, CollapseLevel::Exited, None), ["exited"]);
+        assert_eq!(hidden_ids(&sessions, CollapseLevel::Done, None), ["done", "exited"]);
+        // Decided from how each is now: one that exits later is hidden, one resumed is listed again.
+        sessions[3].status = SessionStatus::Exited;
+        sessions[1].status = SessionStatus::Running;
+        assert_eq!(hidden_ids(&sessions, CollapseLevel::Exited, None), ["working"]);
+        // The selected session stays until you move off it.
+        assert_eq!(
+            hidden_ids(&sessions, CollapseLevel::Exited, Some("working")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn exited_sub_sessions_hide_however_they_ended_and_a_done_one_that_needs_you_stays() {
+        let mut interrupted = child("interrupted", "p", "exited", false);
+        interrupted.exit_reason = Some(deckhand_protocol::data::ExitReason::Interrupted);
+        let mut failed = child("failed", "p", "exited", true);
+        failed.exit_reason = Some(deckhand_protocol::data::ExitReason::Failed);
+        let mut asking = child("asking", "p", "running", true);
+        asking.attention = serde_json::from_value(serde_json::json!({
+            "state": "needs-input", "event": "Notification", "at": "2026-11-27T00:00:00.000Z"
+        }))
+        .unwrap();
+        assert!(session_needs_attention(&interrupted) && session_needs_attention(&asking));
+        let sessions = vec![child("p", "", "running", false), interrupted, failed, asking];
+        assert_eq!(
+            hidden_ids(&sessions, CollapseLevel::Exited, None),
+            ["failed", "interrupted"]
+        );
+        assert_eq!(
+            hidden_ids(&sessions, CollapseLevel::Done, None),
+            ["failed", "interrupted"]
+        );
+    }
+
+    #[test]
+    fn a_hidden_sub_session_takes_everything_under_it_or_nothing() {
+        let sessions = vec![
+            child("p", "", "running", false),
+            child("mid", "p", "exited", false),
+            child("deep", "mid", "running", false),
+            child("gone", "p", "exited", false),
+            child("gone-too", "gone", "exited", false),
+        ];
+        // A running grandchild keeps its exited parent listed, so the tree still reads.
+        assert_eq!(hidden_ids(&sessions, CollapseLevel::Exited, None), ["gone", "gone-too"]);
+        // Selecting what is under it keeps it listed too.
+        assert_eq!(
+            hidden_ids(&sessions, CollapseLevel::Exited, Some("gone-too")),
+            Vec::<String>::new()
+        );
     }
 }

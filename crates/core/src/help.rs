@@ -81,8 +81,8 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "Resume an exited session (or retry a failed setup) / twice: start a fresh conversation",
             },
             HelpLine::Key {
-                keys: "Space",
-                text: "Mark done / not done (☑; not the same as merged)",
+                keys: "Space  y",
+                text: "Mark done / not done (☑) / sub-sessions too, when offered",
             },
             HelpLine::Key {
                 keys: "U",
@@ -212,7 +212,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "c",
-                text: "Hide exited children → collapse → expand; in sections, fold Exited",
+                text: "Sub-sessions: hide exited → hide done too → collapse → expand; in sections, fold Exited",
             },
             HelpLine::Key {
                 keys: "< > =",

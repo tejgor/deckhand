@@ -21,7 +21,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `V` | Switch the list between your own order (the default) and [sections by state](features.md#organizing-and-inspecting-sessions) (needs you, unread, working, idle, exited) |
 | `J` | Move the selected session down past the sibling below it (in the state view, within its section; Needs you, Unread and Idle are ordered by time instead) |
 | `K` | Move the selected session up past the sibling above it (in the state view, within its section; Needs you, Unread and Idle are ordered by time instead) |
-| `c` | In your own order: cycle its sub-sessions (hide the exited ones, collapse, expand; when they have all exited, collapse at once). In sections by state: fold or unfold the **Exited** section (`▸` / `▾`); the selected session stays until you move off it. Both in the active and all (`*`) views; searches and the other filters show every match |
+| `c` | In your own order: step through its sub-sessions: hide the exited ones, hide the done ones too, collapse, expand (a step that would change nothing, or hide them all, is skipped). What is hidden follows each sub-session as it is now; the selected one stays until you move off it. On a sub-session, `c` acts on its parent. In sections by state: fold or unfold the **Exited** section (`▸` / `▾`); the selected session stays until you move off it. Both in the active and all (`*`) views; searches and the other filters show every match |
 | `<` | Narrow the sidebar: 2% less of the terminal, saved as your width for every repository ([sidebar width](features.md#organizing-and-inspecting-sessions)) |
 | `>` | Widen the sidebar: 2% more of the terminal, saved |
 | `=` | Fit the sidebar to the sessions again (forgets your width) |
@@ -50,6 +50,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `s` | Resume the selected exited session (or retry a failed setup) |
 | `S` `S` | Restart the selected exited session with a fresh conversation (press twice: the old conversation can't be resumed from Deckhand afterwards) |
 | `space` | Mark the selected session done or not done (`☑`) |
+| `y` | After `space`, `A`, `backspace` or a stop on a session with sub-sessions, while the status line offers it: do the same to its sub-sessions (any other key lets it go) |
 | `U` | Mark the selected session's finished reply unread (`◆`), or read again ([unread replies](features.md#organizing-and-inspecting-sessions)) |
 | `m` | Merge the selected session's worktree into the current branch, uncommitted; `t` in the confirmation chooses another checkout ([merging](features.md#merging-and-done)) |
 | `M` | Set or clear the worktree's merged marker without merging |
@@ -129,7 +130,7 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `◆` | Before the title: response ended, unread until you attach to the agent or press `U` (agent signals) |
 | `!` | Before the title: failed (red) or interrupted (yellow) |
 | `⌛` | Before the title: rate-limited (agent signals) |
-| `▾` / `▸` | Parent with sub-sessions, expanded / collapsed (`c`) |
+| `▾` / `▸` | Parent with sub-sessions, expanded / collapsed (`c`); `+N` after its title counts the ones hidden |
 | `↳` | Clean sub-session |
 | `⑂` | Forked sub-session |
 | `◎` | Before the status: an orchestrator (`O`), named after its idea. Its details say `◎ orchestrator · plans and dispatches sessions`; its sub-sessions' say `↳ sub-session of ◎ <idea>`, and in sections by state they sit under a line naming it (`◎ Rework auth ┄┄┄`) |

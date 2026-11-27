@@ -20,7 +20,7 @@ use deckhand_protocol::data::{
     PreviewRecord, ProjectInfo, RightPaneTab, SessionCleanupInspection, SessionRecord, SubSessionKind, Task, TasksDoc,
     TerminalRecord, UiExitResult, WorkspaceSummary, WorktreeInfoRecord, WorktreeMergeResult, WorktreeMode,
 };
-use deckhand_protocol::records::{SessionFilter, SessionView};
+use deckhand_protocol::records::{CollapseLevel, SessionFilter, SessionView};
 use deckhand_sys::async_util::{Interval, Task as LocalTask, Timer};
 
 use crate::app::effects::EffectState;
@@ -215,8 +215,10 @@ pub type Listener<T> = Box<dyn Fn(T)>;
 pub type SelectedIdListener = Box<dyn Fn(Option<&str>)>;
 /// TS `onSessionTabChange`.
 pub type SessionTabListener = Box<dyn Fn(&str, RightPaneTab)>;
-/// TS `onCollapsedSessionIdsChange` / `onHiddenExitedSessionIdsChange`.
+/// TS `onCollapsedSessionIdsChange`.
 pub type IdsListener = Box<dyn Fn(&[String])>;
+/// Not in the TS: the partly collapsed parents changed (`c`).
+pub type CollapseLevelsListener = Box<dyn Fn(&IndexMap<String, CollapseLevel>)>;
 /// TS `onSessionVisibilityChange`.
 pub type VisibilityListener = Box<dyn Fn(SessionFilter, &str)>;
 
@@ -228,7 +230,8 @@ pub struct AppCallbacks {
     pub on_active_tab_change: Option<Listener<RightPaneTab>>,
     pub on_session_tab_change: Option<SessionTabListener>,
     pub on_collapsed_session_ids_change: Option<IdsListener>,
-    pub on_hidden_exited_session_ids_change: Option<IdsListener>,
+    /// Not in the TS: the partly collapsed parents and what they hide (`c`).
+    pub on_collapse_levels_change: Option<CollapseLevelsListener>,
     pub on_session_visibility_change: Option<VisibilityListener>,
     /// Not in the TS: the sidebar's view (`V`).
     pub on_session_view_change: Option<Listener<SessionView>>,
@@ -253,7 +256,10 @@ pub struct AppProps {
     pub initial_active_tab: Option<RightPaneTab>,
     pub initial_session_tabs: Option<IndexMap<String, RightPaneTab>>,
     pub initial_collapsed_session_ids: Option<Vec<String>>,
+    /// Legacy: the exited sub-sessions an older Deckhand hid; once sessions load, their parents hide exited ones.
     pub initial_hidden_exited_session_ids: Option<Vec<String>>,
+    /// Not in the TS: the partly collapsed parents and what they hide.
+    pub initial_collapse_levels: Option<IndexMap<String, CollapseLevel>>,
     pub initial_session_filter: Option<SessionFilter>,
     pub initial_session_query: Option<String>,
     /// Not in the TS: the sidebar's view; `None` lists sessions in your own order.
@@ -299,8 +305,13 @@ pub struct BrowseState {
     pub session_query: String,
     /// Not in the TS: what `O`'s prompt holds, its name and idea (kept after a failed start: `O` offers it again).
     pub idea: crate::app::modes::idea::IdeaPrompt,
+    /// Parents collapsed whole (`▸`).
     pub collapsed_session_ids: IndexSet<String>,
-    pub hidden_exited_session_ids: IndexSet<String>,
+    /// Not in the TS: parents that hide some of their sub-sessions, decided from how each is now: the exited ones, or
+    /// the exited and done ones (`c`).
+    pub collapse_levels: IndexMap<String, CollapseLevel>,
+    /// Legacy: the exited sub-sessions an older Deckhand hid, made `Exited` on their parents once sessions load.
+    pub legacy_hidden_exited: Vec<String>,
     pub selected_id: Option<String>,
     /// TS `sessionTabsRef`: each session's last tab.
     pub session_tabs: IndexMap<String, RightPaneTab>,
@@ -309,6 +320,9 @@ pub struct BrowseState {
     pub numeric_selection: String,
     /// Not in the TS: the session whose fresh restart (S) waits for a second S.
     pub press_again: crate::press_again::PressAgain<String>,
+    /// Not in the TS: what `y` would also do to the sub-sessions of the session just acted on, offered on the status
+    /// line until the next key (or until that line is replaced).
+    pub cascade: Option<crate::app::modes::browse::CascadeOffer>,
     pub spinner_index: usize,
     /// Re-render tick when the selected session's shown age changes.
     pub clock_tick: u64,
@@ -766,17 +780,14 @@ impl App {
                 session_query: props.initial_session_query.clone().unwrap_or_default(),
                 idea: Default::default(),
                 collapsed_session_ids: props.initial_collapsed_session_ids.iter().flatten().cloned().collect(),
-                hidden_exited_session_ids: props
-                    .initial_hidden_exited_session_ids
-                    .iter()
-                    .flatten()
-                    .cloned()
-                    .collect(),
+                collapse_levels: props.initial_collapse_levels.clone().unwrap_or_default(),
+                legacy_hidden_exited: props.initial_hidden_exited_session_ids.clone().unwrap_or_default(),
                 selected_id: props.initial_selected_id.clone(),
                 session_tabs,
                 active_tab,
                 numeric_selection: String::new(),
                 press_again: crate::press_again::PressAgain::default(),
+                cascade: None,
                 spinner_index: 0,
                 clock_tick: 0,
                 terminal_size,

@@ -602,8 +602,8 @@ pub fn measure_sidebar(app: &mut App, derived: &Derived) {
     let all: Vec<&SessionRecord> = derived.sessions.iter().collect();
     let none = HashSet::new();
     let applied = app.collapse_applied();
-    let collapsed: HashSet<String> = app.browse.collapsed_session_ids.iter().cloned().collect();
-    let hidden: HashSet<String> = app.browse.hidden_exited_session_ids.iter().cloned().collect();
+    let hidden = app.partly_collapsed_ids(&derived.sessions);
+    let collapsed = app.shown_collapsed_ids(&derived.sessions, &hidden);
     let versions = installed_versions(app.data.agent_versions.as_ref());
     let widths = sidebar_row_widths(&SidebarRowsInput {
         rows: &visible,
@@ -631,8 +631,8 @@ fn render_sidebar_for(app: &App, derived: &Derived, buf: &mut Buffer, area: Rect
     let all: Vec<&SessionRecord> = derived.sessions.iter().collect();
     let none = HashSet::new();
     let collapse_applied = app.collapse_applied();
-    let collapsed: HashSet<String> = app.browse.collapsed_session_ids.iter().cloned().collect();
-    let hidden: HashSet<String> = app.browse.hidden_exited_session_ids.iter().cloned().collect();
+    let hidden = app.partly_collapsed_ids(&derived.sessions);
+    let collapsed = app.shown_collapsed_ids(&derived.sessions, &hidden);
     let versions = installed_versions(app.data.agent_versions.as_ref());
     // The selected session's `◆` line: the line it is on, with its steps ticked.
     let list = app.task_list();
@@ -1490,7 +1490,9 @@ mod tests {
         measure_sidebar(&mut app, &derived);
         let shown = app.browse.sidebar_content.expect("measured");
         // Hiding the exited sub-session folds it into the parent's row as +1: that row is wider.
-        app.browse.hidden_exited_session_ids.insert("c".to_owned());
+        app.browse
+            .collapse_levels
+            .insert("p".to_owned(), deckhand_protocol::records::CollapseLevel::Exited);
         let derived = app.derived();
         assert_eq!(derived.visible.len(), 1);
         measure_sidebar(&mut app, &derived);
@@ -1499,7 +1501,7 @@ mod tests {
         // At that width the whole row, +1 included, is drawn uncut.
         let rows: Vec<&SessionRecord> = derived.visible.iter().collect();
         let all: Vec<&SessionRecord> = derived.sessions.iter().collect();
-        let hidden: HashSet<String> = app.browse.hidden_exited_session_ids.iter().cloned().collect();
+        let hidden = app.partly_collapsed_ids(&derived.sessions);
         let drawn = sidebar_rows(&SidebarRowsInput {
             rows: &rows,
             all_sessions: &all,

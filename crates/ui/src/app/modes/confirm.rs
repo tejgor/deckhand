@@ -491,10 +491,19 @@ pub fn kill_selected(app: &mut App, options: KillOptions) {
         },
     );
     let force = options.force;
+    let title = display_session_title(&session, &app.sessions());
     let task = app.dispatch().spawn(reply, move |app: &mut App, result| {
         match result {
             Ok(()) => {
                 app.set_mode(Mode::Browse);
+                // Not in the TS: y stops its running sub-sessions too (never deleting their worktrees).
+                crate::app::modes::browse::offer_cascade(
+                    app,
+                    &killed_session_id,
+                    crate::app::modes::browse::CascadeAction::Stop { force },
+                    format!("Stopping {title}"),
+                    None,
+                );
                 if !force {
                     // Not cancelled by a later kill (TS never clears it): each check stands alone.
                     app.dispatch()
@@ -2567,6 +2576,53 @@ mod tests {
             assert_eq!(kill["force"], json!(true));
             assert_eq!(kill["deleteWorktree"], json!(false));
             assert_eq!(app.mode, Mode::Browse);
+        });
+    }
+
+    #[test]
+    fn y_after_a_stop_stops_the_running_sub_sessions_and_deletes_nothing() {
+        run(async {
+            let parent = in_worktree(session("p", "parent", SessionStatus::Running), "w1", "/wt/p", "p");
+            let child = |id: &str, parent: &str, status| {
+                let mut record = session(id, id, status);
+                record.parent_session_id = Some(parent.to_owned());
+                record
+            };
+            let (mut app, mut rx) = app_with(vec![
+                parent,
+                child("a", "p", SessionStatus::Running),
+                child("b", "p", SessionStatus::Exited),
+                child("c", "a", SessionStatus::Running),
+            ]);
+            app.set_selected_id(Some("p".to_owned()));
+            let (client, requests) = fake_daemon(|_| json!({"ok": true}));
+            app.connection.client = Some(client);
+            crate::app::modes::browse::handle_browse(&mut app, &press("X"));
+            handle_confirm_kill(&mut app, &enter());
+            settle(&mut app, &mut rx).await;
+            assert_eq!(requests.borrow().len(), 1);
+            // The exited one is left out of the count.
+            assert_eq!(
+                app.messages.status_message.as_deref(),
+                Some("Stopping parent · y stops its 2 running sub-sessions too")
+            );
+            crate::app::modes::browse::handle_browse(&mut app, &press("y"));
+            settle(&mut app, &mut rx).await;
+            let kills: Vec<Value> = requests.borrow()[1..].to_vec();
+            let mut ids: Vec<&str> = kills.iter().map(|kill| kill["sessionId"].as_str().unwrap()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, ["a", "c"]);
+            for kill in &kills {
+                assert_eq!(kill["type"], "kill");
+                // As forced as the parent's stop, and never deleting a worktree or a branch.
+                assert_eq!(kill["force"], json!(true));
+                assert_eq!(kill["deleteWorktree"], json!(false));
+                assert_eq!(kill["deleteBranch"], json!(false));
+            }
+            assert_eq!(
+                app.messages.status_message.as_deref(),
+                Some("Stopping 2 running sub-sessions")
+            );
         });
     }
 
