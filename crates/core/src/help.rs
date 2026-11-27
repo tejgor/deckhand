@@ -512,10 +512,10 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 note: "A repo's commands only run once you trust it; you're asked right before. Your edits here keep it trusted.",
             },
             HelpLine::Heading {
-                heading: "Agent signals (Settings → Agents; on for Claude unless switched off)",
+                heading: "Agent signals (Settings → Agents; on unless switched off, Codex once switched on)",
             },
             HelpLine::Note {
-                note: "Sessions report working, needs input, done, failed or rate-limited (! jumps to them) and what they wait on (a question, a plan, a command, their last line), and can notify you. Claude needs nothing; Codex: switch on, then `deckhand hooks codex` in ~/.codex/hooks.json; Pi has none. \"Done\" means it stopped, not that it succeeded.",
+                note: "Sessions report working, needs input, done, failed or rate-limited (! jumps to them) and what they wait on (a question, a plan, a command), and can notify you. Claude and Pi need nothing; Codex: switch on, then `deckhand hooks codex` in ~/.codex/hooks.json; Antigravity: `deckhand plugin agy`. \"Done\" means it stopped, not that it succeeded.",
             },
         ],
     },

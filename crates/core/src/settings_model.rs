@@ -2144,7 +2144,8 @@ fn scroll_speed_detail(info: &SettingsInfo) -> String {
 /// TS appFlagDetail: what a global-only setting does when on (Notifications also says what Agent signals adds).
 fn app_flag_detail(info: &SettingsInfo, id: SettingId) -> &'static str {
     if id == SettingId::AgentHooks && info.agent_hooks.is_none() {
-        return "Not set: on for Claude (its state and what it asks) · on adds Codex, with its hooks set up";
+        return "Not set: on for Claude (its state and what it asks), Pi, and Antigravity with its plugin · on adds Codex, \
+                with its hooks set up";
     }
     if !app_flag(info, id) {
         return built_in_detail(id);

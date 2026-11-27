@@ -18,6 +18,7 @@ pub mod notes_vim;
 pub mod notifier_app;
 pub mod notify;
 pub mod paths;
+pub mod pi_extension;
 pub mod proc;
 pub mod process_tree;
 pub mod self_update_check;

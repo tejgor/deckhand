@@ -174,6 +174,7 @@ pub async fn integration_args(
         scroll_override,
         paths::is_dev_channel(),
         hook_command,
+        || crate::pi_extension::write_extension(&crate::agent_commands::plugin_dir(&paths::config_dir())),
     )
     .await
 }
@@ -189,6 +190,7 @@ async fn integration_args_with(
     scroll_override: bool,
     dev_channel: bool,
     hook_command: impl FnOnce() -> Result<String>,
+    pi_extension: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Vec<String>> {
     let isolated_codex = program == ProgramKey::Codex && dev_channel;
     let claude_scroll = program == ProgramKey::Claude && scroll_override;
@@ -205,6 +207,17 @@ async fn integration_args_with(
             vec!["--no-daemon".to_owned()]
         } else {
             Vec::new()
+        });
+    }
+    // Not in the TS: Pi's signals come from Deckhand's extension (`crate::pi_extension`), loaded for this launch. A
+    // failure to write it costs the signals, never the launch.
+    if program == ProgramKey::Pi {
+        if !enabled || !help.contains("--extension") {
+            return Ok(Vec::new());
+        }
+        return Ok(match pi_extension() {
+            Ok(path) => vec!["--extension".to_owned(), path.to_string_lossy().into_owned()],
+            Err(_) => Vec::new(),
         });
     }
     if program != ProgramKey::Claude || !help.contains("--settings") {
@@ -326,6 +339,7 @@ mod tests {
                 false,
                 dev_channel,
                 || Ok(hook_command_from(&PROD_PARTS)),
+                || Ok(PathBuf::from("/plugin/pi/deckhand-signals.js")),
             ))
             .map_err(|error| error.to_string())
     }
@@ -410,7 +424,15 @@ mod tests {
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let command = claude.to_string_lossy().into_owned();
         let args = |program, hooks, scroll| {
-            integration_args_with(program, &command, hooks, scroll, false, || Ok("hook".to_owned()))
+            integration_args_with(
+                program,
+                &command,
+                hooks,
+                scroll,
+                false,
+                || Ok("hook".to_owned()),
+                || Ok(PathBuf::from("/plugin/pi/deckhand-signals.js")),
+            )
         };
         let settings = |args: Vec<String>| -> Value {
             assert_eq!(args.len(), 2, "{args:?}");
@@ -440,6 +462,78 @@ mod tests {
         // Other agents never get it.
         assert!(args(ProgramKey::Pi, false, true).await.unwrap().is_empty());
         assert!(args(ProgramKey::Codex, false, true).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pi_gets_deckhands_extension_while_signals_are_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let pi = temp.path().join("pi");
+        std::fs::write(
+            &pi,
+            "#!/bin/sh\nprintf -- '  --extension, -e <path>  Load an extension file\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = pi.to_string_lossy().into_owned();
+        let extension = || Ok(PathBuf::from("/plugin/pi/deckhand-signals.js"));
+        let on = integration_args_with(
+            ProgramKey::Pi,
+            &command,
+            true,
+            false,
+            false,
+            || Ok("hook".into()),
+            extension,
+        )
+        .await
+        .unwrap();
+        assert_eq!(on, ["--extension", "/plugin/pi/deckhand-signals.js"]);
+        let off = integration_args_with(
+            ProgramKey::Pi,
+            &command,
+            false,
+            true,
+            false,
+            || Ok("hook".into()),
+            extension,
+        )
+        .await
+        .unwrap();
+        assert!(off.is_empty());
+        // A Pi without --extension, or an extension that could not be written: no arguments, and the launch goes on.
+        let old = temp.path().join("old-pi");
+        std::fs::write(&old, "#!/bin/sh\nprintf -- '  --skill <path>\\n'\n").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = old.to_string_lossy().into_owned();
+        assert!(
+            integration_args_with(
+                ProgramKey::Pi,
+                &old,
+                true,
+                false,
+                false,
+                || Ok("hook".into()),
+                extension
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        let failing = || Err(DhError::msg("read-only"));
+        assert!(
+            integration_args_with(
+                ProgramKey::Pi,
+                &command,
+                true,
+                false,
+                false,
+                || Ok("hook".into()),
+                failing
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

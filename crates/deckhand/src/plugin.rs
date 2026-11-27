@@ -14,9 +14,10 @@ use crate::cli::print_line;
 pub const USAGE: &str = "\
 Usage: deckhand plugin agy [--remove]
 
-Installs Deckhand's plugin for Antigravity in ~/.gemini/config/plugins/deckhand: the deckhand skill and the deckhand
-MCP tool, for agy sessions Deckhand starts (each launch allows the tool unless allow_deckhand_commands is false).
-Outside a Deckhand session the tool only says it works inside one. Deckhand keeps the plugin up to date at agy
+Installs Deckhand's plugin for Antigravity in ~/.gemini/config/plugins/deckhand: the deckhand skill, the deckhand
+MCP tool (each launch allows it unless allow_deckhand_commands is false) and agent signals (hooks that run
+deckhand hook; off with agent_hooks false), for agy sessions Deckhand starts. Outside a Deckhand session the tool
+only says it works inside one and the hooks do nothing. Deckhand keeps the plugin up to date at agy
 launches. --remove removes it. A folder of that name that isn't Deckhand's is never touched.";
 
 /// What `plugin` was asked to do.

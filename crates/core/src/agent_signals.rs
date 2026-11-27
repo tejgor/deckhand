@@ -465,11 +465,60 @@ fn head(text: &str, max: usize) -> String {
     jsstr::js_slice(text, 0, Some(max as i64))
 }
 
-/// TS: agentSignals.ts hookPayloadFields (what `deckhand hook` forwards: bounded lifecycle and reason fields).
+/// Not in the TS: an Antigravity (`agy`) hook payload in the shape Claude's hooks send, which the rest of the
+/// pipeline reads. agy's payloads are camelCase (`hookEventName`, `conversationId`); Deckhand's plugin
+/// (`deckhand plugin agy`) registers three of its events:
+///
+/// - `SessionStart` (at a new conversation's first message; a resumed one sends none) → `SessionStart`, with the
+///   conversation as `session_id`;
+/// - `PreInvocation` (before each model call) → `UserPromptSubmit` for a turn's first (`invocationNum` 0), else
+///   `PostToolUse`: both mean working;
+/// - `Stop` (`terminationReason`) → `StopFailure` for `ERROR` and the `MAX_*` limits (with the error), `Interrupt` for
+///   `USER_CANCELED` (agy sent none when Esc cancelled a turn in 1.5.14, so the screen settles that case), else `Stop`.
+///
+/// Any other event keeps its name, which [`normalize_hook`] ignores. `None` for a payload that isn't agy's.
+pub fn agy_hook_payload(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if raw.contains_key("hook_event_name") {
+        return None;
+    }
+    let event = string_of(raw, "hookEventName")?;
+    let mut claude = Map::new();
+    let mut put = |key: &str, value: &str| {
+        claude.insert(key.to_owned(), Value::String(value.to_owned()));
+    };
+    let mapped = match event {
+        "PreInvocation" if raw.get("invocationNum").and_then(Value::as_i64).unwrap_or(0) == 0 => "UserPromptSubmit",
+        "PreInvocation" => "PostToolUse",
+        "Stop" => {
+            let reason = string_of(raw, "terminationReason").unwrap_or("");
+            match reason {
+                "ERROR" | "MAX_INVOCATIONS" | "MAX_FORCED_INVOCATIONS" | "MAX_TOKEN_BUDGET_EXCEEDED" => {
+                    let error = string_of(raw, "error").filter(|error| !error.is_empty());
+                    let detail = error.map_or_else(|| reason.to_lowercase().replace('_', " "), str::to_owned);
+                    put("error", &detail);
+                    "StopFailure"
+                }
+                "USER_CANCELED" => "Interrupt",
+                _ => "Stop",
+            }
+        }
+        other => other,
+    };
+    put("hook_event_name", mapped);
+    if let Some(conversation) = string_of(raw, "conversationId") {
+        put("session_id", conversation);
+    }
+    Some(claude)
+}
+
+/// TS: agentSignals.ts hookPayloadFields (what `deckhand hook` forwards: bounded lifecycle and reason fields). Not
+/// in the TS: an Antigravity payload is first put in Claude's shape ([`agy_hook_payload`]).
 pub fn hook_payload_fields(payload: &Value) -> Result<Map<String, Value>> {
     let Value::Object(raw) = payload else {
         return Err(DhError::msg(INPUT_ERROR));
     };
+    let translated = agy_hook_payload(raw);
+    let raw = translated.as_ref().unwrap_or(raw);
     let mut fields = Map::new();
     for field in SIGNAL_FIELDS {
         let text = match raw.get(field) {
@@ -574,10 +623,12 @@ pub fn hook_payload_fields(payload: &Value) -> Result<Map<String, Value>> {
     Ok(fields)
 }
 
-/// TS: agentSignals.ts hooksEnabled: whether launches pass agent signals (the user's setting, else on for Claude
-/// only: Codex needs its own hooks set up first). Never for Antigravity, which Deckhand reads from its screen alone.
+/// TS: agentSignals.ts hooksEnabled: whether launches pass agent signals (the user's setting, else on for Claude:
+/// Codex needs its own hooks set up first). Not in the TS: on for Pi too, which gets Deckhand's extension at launch
+/// (`deckhand_sys::pi_extension`), and for Antigravity, whose come from Deckhand's plugin, which you install
+/// (`deckhand plugin agy`); the daemon drops Antigravity's when the setting is false.
 pub fn hooks_enabled(setting: Option<bool>, program: ProgramKey) -> bool {
-    program != ProgramKey::Agy && setting.unwrap_or(program == ProgramKey::Claude)
+    setting.unwrap_or(matches!(program, ProgramKey::Claude | ProgramKey::Pi | ProgramKey::Agy))
 }
 
 /// TS: agentSignals.ts attentionMessage (the reason as a notification's text, else the state in words).
@@ -968,6 +1019,85 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_hooks_reach_the_daemon_in_claudes_shape() {
+        let conversation = "45f00f5e-6857-4af9-b50b-9c55c33fadf3";
+        // What agy 1.5.14 sent (common fields trimmed).
+        let agy = |fields: Value| {
+            let mut payload = json!({"conversationId": conversation, "cwd": "/w", "lastUserInput": "Fix the login bug",
+                "transcriptPath": "/t.jsonl", "workspacePaths": ["/w"], "modelName": "auto"});
+            if let (Some(base), Value::Object(extra)) = (payload.as_object_mut(), fields) {
+                base.extend(extra);
+            }
+            payload
+        };
+        let signal = |payload: Value| {
+            let fields = hook_payload_fields(&payload).expect("fields");
+            normalize_hook(ProgramKey::Agy, &Value::Object(fields)).expect("signal")
+        };
+        // SessionStart names the conversation, which the session adopts.
+        let started = signal(agy(json!({"hookEventName": "SessionStart"}))).expect("start");
+        assert_eq!(started.state, AttentionState::Unknown);
+        let reference = started.native_ref.expect("ref");
+        assert_eq!(
+            (reference.provider, reference.value.as_str()),
+            (ProgramKey::Agy, conversation)
+        );
+        // A turn's first model call starts the turn; later ones keep it working.
+        let first = signal(agy(
+            json!({"hookEventName": "PreInvocation", "invocationNum": 0, "initialNumSteps": 1}),
+        ))
+        .expect("first");
+        assert_eq!(
+            (first.state, first.event.as_str()),
+            (AttentionState::Working, "UserPromptSubmit")
+        );
+        let later = signal(agy(json!({"hookEventName": "PreInvocation", "invocationNum": 2}))).expect("later");
+        assert_eq!(
+            (later.state, later.event.as_str()),
+            (AttentionState::Working, "PostToolUse")
+        );
+        // Stop: ended, failed with its error, or interrupted.
+        let ended = signal(agy(
+            json!({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "error": "",
+            "fullyIdle": true, "executionNum": 0, "continuationActive": false}),
+        ))
+        .expect("stop");
+        assert_eq!(ended.state, AttentionState::ResponseEnded);
+        let failed = signal(agy(json!({"hookEventName": "Stop", "terminationReason": "ERROR",
+            "error": "quota exhausted"})))
+        .expect("failure");
+        assert_eq!(failed.state, AttentionState::Failed);
+        assert_eq!(failed.reason.expect("reason").text, "failed: quota exhausted");
+        let budget = signal(agy(
+            json!({"hookEventName": "Stop", "terminationReason": "MAX_TOKEN_BUDGET_EXCEEDED"}),
+        ))
+        .expect("budget");
+        assert_eq!(budget.reason.expect("reason").text, "failed: max token budget exceeded");
+        let cancelled = signal(agy(
+            json!({"hookEventName": "Stop", "terminationReason": "USER_CANCELED"}),
+        ))
+        .expect("cancel");
+        assert_eq!(
+            (cancelled.state, cancelled.event.as_str()),
+            (AttentionState::Unknown, "Interrupt")
+        );
+        // Other events are ignored, and the prompt text never leaves the hook process.
+        assert!(signal(agy(json!({"hookEventName": "PostInvocation", "invocationNum": 0}))).is_none());
+        let fields = hook_payload_fields(&agy(json!({"hookEventName": "SessionStart"}))).expect("fields");
+        assert!(
+            !fields
+                .values()
+                .any(|value| value.as_str().is_some_and(|text| text.contains("login")))
+        );
+        // A Claude payload is left as it is.
+        assert!(agy_hook_payload(json!({"hook_event_name": "Stop"}).as_object().expect("object")).is_none());
+        // Signals: on for Antigravity and Pi unless switched off; Codex only when switched on.
+        assert!(hooks_enabled(None, ProgramKey::Agy) && !hooks_enabled(Some(false), ProgramKey::Agy));
+        assert!(hooks_enabled(None, ProgramKey::Pi) && !hooks_enabled(Some(false), ProgramKey::Pi));
+        assert!(!hooks_enabled(None, ProgramKey::Codex) && hooks_enabled(Some(true), ProgramKey::Codex));
+    }
+
+    #[test]
     fn hooks_enabled_parity() {
         replay("agentSignals-P1/hooksEnabled", |case: &Case| -> Result<bool, String> {
             Ok(hooks_enabled(case.arg_as(0)?, case.arg_as(1)?))
@@ -1337,10 +1467,10 @@ mod tests {
     }
 
     #[test]
-    fn agent_signals_default_on_for_claude_only() {
+    fn agent_signals_default_on_except_for_codex() {
         assert!(hooks_enabled(None, ProgramKey::Claude));
         assert!(!hooks_enabled(None, ProgramKey::Codex));
-        assert!(!hooks_enabled(None, ProgramKey::Pi));
+        assert!(hooks_enabled(None, ProgramKey::Pi));
         assert!(hooks_enabled(Some(true), ProgramKey::Codex));
         assert!(!hooks_enabled(Some(false), ProgramKey::Claude));
         assert_eq!(

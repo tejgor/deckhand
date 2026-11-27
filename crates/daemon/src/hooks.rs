@@ -10,13 +10,13 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use deckhand_core::agent_signals::{attention_message, carried, needs_attention, normalize_hook};
+use deckhand_core::agent_signals::{attention_message, carried, hooks_enabled, needs_attention, normalize_hook};
 use deckhand_core::agents::{agent_spec, same_agent_session_ref};
 use deckhand_core::error::{DhError, Result};
 use deckhand_core::jsstr::{date, js_trim};
 use deckhand_protocol::Ordered;
 use deckhand_protocol::data::{
-    AgentActivityStatus, AgentSessionRef, AttentionReasonKind, AttentionState, Carried, SessionAttention,
+    AgentActivityStatus, AgentSessionRef, AttentionReasonKind, AttentionState, Carried, ProgramKey, SessionAttention,
     SessionRecord, SessionStatus, SubSessionKind,
 };
 use deckhand_protocol::wire::{AgentCaller, AgentHook};
@@ -197,6 +197,16 @@ impl Daemon {
         else {
             return Err(DhError::msg("Stale or unauthorized lifecycle callback"));
         };
+        // Not in the TS: Antigravity's hooks come from a global plugin, so they arrive whatever the setting; with
+        // Agent signals off they are dropped (Claude's and Codex's are never passed then).
+        if session.program == ProgramKey::Agy
+            && !hooks_enabled(
+                load_app_config().await.ok().and_then(|config| config.agent_hooks),
+                ProgramKey::Agy,
+            )
+        {
+            return Ok(());
+        }
         let Some(signal) = normalize_hook(session.program, &message.payload)? else {
             return Ok(());
         };
@@ -1082,6 +1092,55 @@ pub(crate) mod tests {
             session.agent_session_ref = agent_ref.map(|value| {
                 serde_json::from_value(json!({"provider": "claude", "kind": "id", "value": value})).unwrap()
             });
+        });
+    }
+
+    #[test]
+    fn antigravity_hooks_name_the_conversation_and_follow_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = Home::set(dir.path());
+        local(async {
+            let (daemon, _worker, _fake) = setup(dir.path()).await;
+            daemon.patch_session("s", |session| {
+                session.touch("program");
+                session.program = ProgramKey::Agy;
+            });
+            // What `deckhand hook` forwards from agy's own payloads.
+            let forwarded =
+                |payload: Value| Value::Object(deckhand_core::agent_signals::hook_payload_fields(&payload).unwrap());
+            let conversation = "45f00f5e-6857-4af9-b50b-9c55c33fadf3";
+            daemon
+                .handle_agent_hook(&hook(
+                    forwarded(json!({"hookEventName": "SessionStart", "conversationId": conversation})),
+                    None,
+                ))
+                .await
+                .unwrap();
+            let reference = daemon.get_session("s").unwrap().agent_session_ref.clone().unwrap();
+            assert_eq!(
+                (reference.provider, reference.value.as_str()),
+                (ProgramKey::Agy, conversation)
+            );
+            daemon
+                .handle_agent_hook(&hook(
+                    forwarded(
+                        json!({"hookEventName": "PreInvocation", "invocationNum": 0, "conversationId": conversation}),
+                    ),
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(state(&daemon), Some(AttentionState::Working));
+            // Agent signals off: the plugin's hooks still run, and the daemon drops them.
+            std::fs::write(deckhand_sys::paths::config_path(), r#"{"agent_hooks": false}"#).unwrap();
+            daemon
+                .handle_agent_hook(&hook(
+                    forwarded(json!({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"})),
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(state(&daemon), Some(AttentionState::Working));
         });
     }
 

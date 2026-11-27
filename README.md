@@ -58,7 +58,7 @@ Release archives, `cargo install`, optional tools, updating and uninstalling are
 1. Run `deckhand` inside a git repository. The first run starts the background daemon.
 2. Press `n` for a new session. Pick an agent with `↑`/`↓`, then type a name: it becomes the session's title and the new worktree's folder and branch. Press `tab` until the form says **new worktree**, then `enter`.
 3. Press `o` to attach to the agent and give it a task, as you would in the agent itself. Press `ctrl+]` to detach; the agent keeps working.
-4. Watch it on the Preview tab. When the agent needs you, such as a question or a permission prompt, the sidebar shows `?`: press `→` to answer it right there (or `o` to open it full screen), then `ctrl+]` to go back. Claude Code reports this out of the box and Codex after a [one-time setup](#configuration); with Pi and Antigravity, keep an eye on its preview.
+4. Watch it on the Preview tab. When the agent needs you, such as a question or a permission prompt, the sidebar shows `?`: press `→` to answer it right there (or `o` to open it full screen), then `ctrl+]` to go back. Claude Code reports this out of the box, Codex and Antigravity after a [one-time setup](#configuration); with Pi, only for the prompts its extensions open, so keep an eye on its preview.
 5. When the work is done, press `m` to merge its worktree into the branch of the checkout you started `deckhand` in. The result is staged, not committed.
 6. Press `W` to see which worktrees are merged and safe to delete.
 
@@ -112,7 +112,7 @@ All keys, and what each sidebar symbol means: [docs/keys.md](docs/keys.md).
 
 Press `C` for Settings: your global settings (`~/.deckhand/config.json`) in one column and this repository's (`deckhand.json` in its main checkout) in the other. Deckhand asks you to review a repository's `deckhand.json` before it runs anything from it, and again whenever it changes.
 
-- **Agent signals** tell Deckhand when an agent needs you, has finished or has failed. Claude Code reports them out of the box. For Codex, switch agent signals on in Settings and set up its hooks once with `deckhand hooks codex` ([how](docs/features.md#lifecycle-signals-and-notifications)). Pi and Antigravity have no signals.
+- **Agent signals** tell Deckhand when an agent needs you, has finished or has failed. Claude Code reports them out of the box. For Codex, switch agent signals on in Settings and set up its hooks once with `deckhand hooks codex` ([how](docs/features.md#lifecycle-signals-and-notifications)). Pi reports them out of the box too (finished, failed, and a prompt from one of its extensions), and Antigravity once you install Deckhand's plugin with `deckhand plugin agy` (finished and failed; it has no way to say it needs you).
 - **Notifications** (off by default) show the same signals as desktop alerts. On macOS, switching them on sends a test so you can allow Deckhand straight away ([details](docs/features.md#allowing-notifications-on-macos)).
 
 ## FAQ

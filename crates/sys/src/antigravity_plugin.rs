@@ -9,6 +9,7 @@
 //! - `mcp_config.json`: the `deckhand` MCP server (`deckhand mcp`, the one Codex gets at launch), started by agy with
 //!   its own environment, so with the session's `DECKHAND_*` variables and a `PATH` whose first `deckhand` is the
 //!   launching build. Outside a Deckhand session its tool only says it works inside one;
+//! - `hooks.json`: the agent signals ([`hooks`]), which run `deckhand hook` on three of agy's events;
 //! - `plugin.json`, whose author is Deckhand: the marker. Only a folder carrying it is ever written or removed.
 //!
 //! agy namespaces a plugin's servers by the plugin's folder, so the tool is `deckhand_deckhand/deckhand`
@@ -49,7 +50,7 @@ pub fn plugin_dir(root: &Path) -> PathBuf {
 }
 
 /// The plugin's files, relative to its folder.
-pub fn plugin_files() -> [(PathBuf, String); 3] {
+pub fn plugin_files() -> [(PathBuf, String); 4] {
     let manifest = json!({
         "name": PLUGIN_NAME,
         "description": DESCRIPTION,
@@ -62,7 +63,26 @@ pub fn plugin_files() -> [(PathBuf, String); 3] {
         (PathBuf::from("plugin.json"), pretty(&manifest)),
         (PathBuf::from("mcp_config.json"), pretty(&servers)),
         (Path::new("skills").join(SKILL_NAME).join("SKILL.md"), skill_markdown()),
+        (PathBuf::from("hooks.json"), pretty(&hooks())),
     ]
+}
+
+/// The shell command each hook runs (`sh -c`, in the plugin folder, with agy's environment): `deckhand hook` in a
+/// Deckhand session, where the session's variables are set and its `PATH` names the launching build first; anywhere
+/// else (agy run by hand, or no `deckhand` on `PATH`) it reads the payload and answers `{}` without starting anything.
+pub const HOOK_COMMAND: &str = "[ -n \"$DECKHAND_HOOK_TOKEN\" ] && command -v deckhand >/dev/null 2>&1 && exec deckhand \
+hook; cat >/dev/null; echo '{}'";
+
+/// agy runs hooks synchronously, blocking its loop, so each is bounded (s); `deckhand hook` itself gives up within
+/// about 1.7 s.
+const HOOK_TIMEOUT_SECS: u64 = 5;
+
+/// `hooks.json`: the agent signals, on three events (see `deckhand_core::agent_signals::agy_hook_payload`). Never
+/// `PreToolUse`: agy reads the `{}` every hook answers as a denial of the tool call (1.5.14), so the hook would block
+/// every tool; and nothing per tool (`PostToolUse`), since each hook delays the agent.
+pub fn hooks() -> Value {
+    let handler = json!([{"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT_SECS}]);
+    json!({PLUGIN_NAME: {"SessionStart": handler, "PreInvocation": handler, "Stop": handler}})
 }
 
 /// `SKILL.md`: the skill Claude and Pi get (agy keeps its name and description in context), its body starting with
@@ -236,6 +256,11 @@ mod tests {
         assert_eq!(files[2].0, Path::new("skills/deckhand/SKILL.md"));
         assert!(files[2].1.starts_with("---\nname: deckhand\n"));
         assert!(files[2].1.contains(&format!("---\n\n{AGY_TOOL_NOTE}\n\n# deckhand: ")));
+        let hooks: Value = serde_json::from_str(&files[3].1).expect("hooks.json");
+        let events: Vec<&String> = hooks["deckhand"].as_object().expect("hook").keys().collect();
+        assert_eq!(events, ["SessionStart", "PreInvocation", "Stop"]);
+        assert!(hooks["deckhand"].get("PreToolUse").is_none());
+        assert_eq!(hooks["deckhand"]["Stop"][0]["command"], HOOK_COMMAND);
     }
 
     #[test]
