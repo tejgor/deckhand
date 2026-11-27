@@ -421,7 +421,7 @@ pub fn handle_pick_action(app: &mut App, input: &Input) {
                 show_tab_from_run_list(app, RightPaneTab::Dev);
             } else if key.return_ {
                 let back: AppCallback = Rc::new(|app: &mut App| app.set_mode(Mode::PickAction));
-                run_dev(app, Some(back));
+                run_dev(app, Some(back), true);
             }
         } else if key.return_
             && let Some(picked) = index.checked_sub(dev_row).and_then(|row| actions.get(row))
@@ -480,7 +480,7 @@ pub fn handle_pick_action(app: &mut App, input: &Input) {
         stop_dev_process(app, &process.name);
     } else if dev_row >= 1 && index == 0 {
         let back: AppCallback = Rc::new(|app: &mut App| app.set_mode(Mode::PickAction));
-        run_dev(app, Some(back));
+        run_dev(app, Some(back), true);
     } else if let Some(session_id) = review_session_id.filter(|id| !id.is_empty()) {
         stop_running_action(app, &session_id);
     }

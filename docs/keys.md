@@ -31,7 +31,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `t` | Show the Terminal tab |
 | `g` | Show the Git tab |
 | `d` | Show the Dev tab |
-| `D` | Start or stop the worktree's Dev command (and show the Dev tab); starting it stops Dev in the repository's other worktrees |
+| `D` | Start or stop the worktree's Dev command without leaving the tab you're on (`d` shows it); starting it stops Dev in the repository's other worktrees |
 | `a` | Show the Notes tab |
 | `→`, `l` | Step into the pane: [type to the agent or a shell](#typing-to-the-agent), browse [Git changes](#git-changes) or [edit the notes](#notes-editor) |
 | `←`, `h`, `esc` | Step back out to the session list (typing to the agent: `ctrl+]`; the notes editor: `esc`) |

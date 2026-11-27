@@ -15,6 +15,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 ### Changed
 
 - **A plan opens only where its orchestrator runs**: a waiting plan no longer opens by itself, detaches you or interrupts your typing in a Deckhand opened in another checkout of the repository; its header says quietly where the plan waits (`◎ 1 plan waiting in ⎇ fix-coaching-tone`), and `P` opens it there only when that checkout has none of its own, with the dialog naming its checkout. See [The orchestrator](docs/features.md#the-orchestrator).
+- **`D` toggles Dev in place**: starting Dev with `D` no longer switches to the Dev tab, so you stay with the agent; the status line says `d shows it`. `D` again stops it. **Dev** in the run list (`r`) still shows the tab.
 
 ### Fixed
 

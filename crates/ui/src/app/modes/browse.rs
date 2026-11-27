@@ -461,15 +461,14 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         show_tab(app, tab);
         return;
     }
-    // Tab letters only switch tabs. Not in the TS: D starts or stops Dev (and shows its tab); it was a double d, which
-    // key repeat or a second look at the tab could fire by accident.
+    // Tab letters only switch tabs. Not in the TS: D starts or stops Dev and stays on the current tab (d shows Dev); it
+    // was a double d, which key repeat or a second look at the tab could fire by accident.
     if text == "d" || text == "dd" {
         show_tab(app, RightPaneTab::Dev);
         return;
     }
     if text == "D" {
-        show_tab(app, RightPaneTab::Dev);
-        run_dev(app, None);
+        run_dev(app, None, false);
         return;
     }
     // The Dev tab selects the next of its named processes (enter attaches the selected one).
@@ -1089,8 +1088,8 @@ fn step_into_shell(app: &mut App, session: &SessionRecord) {
 }
 
 /// TS `runDev`: start (after reviewing an untrusted repository devCommand) or stop the worktree's Dev; `back` is
-/// where Esc from the review returns.
-pub fn run_dev(app: &mut App, back: Option<AppCallback>) {
+/// where Esc from the review returns, and `show` switches to the Dev tab once Dev starts.
+pub fn run_dev(app: &mut App, back: Option<AppCallback>, show: bool) {
     let Some(session) = app.selected_session() else {
         return;
     };
@@ -1100,12 +1099,12 @@ pub fn run_dev(app: &mut App, back: Option<AppCallback>) {
     }
     if dev_running(app, &session) {
         app.set_mode(Mode::Browse);
-        toggle_dev_selected(app);
+        toggle_dev_selected(app, show);
         return;
     }
-    let resume = Rc::new(|app: &mut App, _project: Option<ProjectInfo>| {
+    let resume = Rc::new(move |app: &mut App, _project: Option<ProjectInfo>| {
         app.set_mode(Mode::Browse);
-        toggle_dev_selected(app);
+        toggle_dev_selected(app, show);
     });
     // TS `project.effective.devCommand?.trim()`.
     fn fallback(project: &ProjectInfo) -> String {
@@ -1167,8 +1166,8 @@ pub fn run_dev(app: &mut App, back: Option<AppCallback>) {
     app.review_then(&cwd, Some(resume), options);
 }
 
-/// TS `toggleDevSelected`: start or stop the selected workspace's Dev.
-pub fn toggle_dev_selected(app: &mut App) {
+/// TS `toggleDevSelected`: start or stop the selected workspace's Dev; `show` switches to the Dev tab once it starts.
+pub fn toggle_dev_selected(app: &mut App, show: bool) {
     let (Some(client), Some(session)) = (app.client(), app.selected_session()) else {
         return;
     };
@@ -1219,12 +1218,19 @@ pub fn toggle_dev_selected(app: &mut App) {
                 };
                 let live = keep_newer_dev(app, next, updates).unwrap_or(live);
                 upsert_dev_running(app, &session, live);
-                app.set_active_tab(RightPaneTab::Dev);
-                // Says plainly what started, and how to stop it.
+                if show {
+                    app.set_active_tab(RightPaneTab::Dev);
+                }
+                // Says plainly what started, where its output is (unless it is on screen) and how to stop it.
                 app.set_status(Some(format!(
-                    "Started Dev{}{} · D stops it",
+                    "Started Dev{}{} · {}D stops it",
                     command.map(|command| format!(": {command}")).unwrap_or_default(),
-                    stopped_elsewhere(&elsewhere)
+                    stopped_elsewhere(&elsewhere),
+                    if app.browse.active_tab == RightPaneTab::Dev {
+                        ""
+                    } else {
+                        "d shows it · "
+                    }
                 )));
             }
             Err(error) => app.set_error(Some(error.to_string())),
@@ -2259,7 +2265,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn d_shows_dev_and_upper_d_runs_it() {
+    fn d_shows_dev_and_upper_d_runs_it_in_place() {
         let (mut app, _rx) = with_sessions(1);
         app.data.repo_sessions[0].requested_worktree_mode = Some(WorktreeMode::New);
         let reason = no_workspace_reason(&app.data.repo_sessions[0]);
@@ -2269,10 +2275,10 @@ pub(crate) mod tests {
             assert_eq!(app.browse.active_tab, RightPaneTab::Dev);
             assert_eq!(app.messages.error, None);
         }
-        // D runs it: without a workspace it says why.
+        // D runs it from the tab you are on, which it leaves on screen: without a workspace it says why.
         app.set_active_tab(RightPaneTab::Preview);
         handle_browse(&mut app, &text("D"));
-        assert_eq!(app.browse.active_tab, RightPaneTab::Dev);
+        assert_eq!(app.browse.active_tab, RightPaneTab::Preview);
         assert_eq!(app.messages.error, Some(format!("Dev is unavailable: {reason}")));
     }
 
@@ -2851,6 +2857,8 @@ pub(crate) mod tests {
         local(async {
             let (mut app, mut rx) = with_sessions(1);
             let mut daemon = Daemon::connect(&mut app);
+            let tab_before = app.browse.active_tab;
+            assert_ne!(tab_before, RightPaneTab::Dev);
             handle_browse(&mut app, &text("D"));
             let request = daemon.next().await;
             assert_eq!(request["type"], "project-info");
@@ -2892,11 +2900,12 @@ pub(crate) mod tests {
                 .await;
             apply(&mut app, &mut rx).await;
             assert!(!app.messages.busy);
-            assert_eq!(app.browse.active_tab, RightPaneTab::Dev);
+            // D starts Dev without leaving the tab you were on; the status says where its output is.
+            assert_eq!(app.browse.active_tab, tab_before);
             assert_eq!(app.data.repo_sessions[0].dev_running, Some(true));
             assert_eq!(
                 app.messages.status_message.as_deref(),
-                Some("Started Dev: npm run dev · D stops it")
+                Some("Started Dev: npm run dev · d shows it · D stops it")
             );
             // Running: D stops it without a review.
             handle_browse(&mut app, &text("D"));
