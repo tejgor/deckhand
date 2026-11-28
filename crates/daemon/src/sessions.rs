@@ -1779,8 +1779,8 @@ impl Daemon {
         {
             return Err(DhError::msg("cannot restart session because its worktree was deleted"));
         }
-        // Started again: no longer offered for resuming (the save below projects that).
-        self.sessions.borrow_mut().interrupted.remove(session_id);
+        // Started again: no longer offered for resuming, even when it cannot start after all (that error is said).
+        self.stop_offering(session_id);
 
         let now = now_iso();
         let fresh = mode == Some(RestartMode::Fresh);
@@ -1992,6 +1992,10 @@ impl Daemon {
     /// [`Daemon::wait_until_settled`]), so dozens of agents never load at once. One that cannot be stopped or resumed
     /// does not hold up the others: each outcome, in the order asked, says why.
     pub async fn restart_sessions(&self, session_ids: &[String], cols: i64, rows: i64) -> Vec<SessionRestartOutcome> {
+        // No longer offered from now, not from each one's turn: a window opened while they queue does not offer them.
+        for session_id in session_ids {
+            self.stop_offering(session_id);
+        }
         let restarts = session_ids.iter().enumerate().map(|(index, session_id)| async move {
             self.sessions.borrow_mut().restarting.insert(session_id.clone());
             let result = async {
@@ -2070,11 +2074,20 @@ impl Daemon {
     /// and `s` still resumes it).
     pub fn dismiss_interrupted(&self, session_ids: &[String]) {
         for session_id in session_ids {
-            if self.sessions.borrow_mut().interrupted.remove(session_id).is_none() {
-                continue;
-            }
+            self.stop_offering(session_id);
+        }
+    }
+
+    /// No longer offers `session_id` for resuming: drops it from the daemon's map and projects the held record again,
+    /// so the session list (what a UI offers from) agrees with the map. Also when only the record still shows it.
+    fn stop_offering(&self, session_id: &str) {
+        let removed = self.sessions.borrow_mut().interrupted.remove(session_id).is_some();
+        let Some(session) = self.get_session(session_id) else {
+            return;
+        };
+        if removed || session.interrupted_while.is_some() {
+            self.set_session(session);
             if let Some(session) = self.get_session(session_id) {
-                self.set_session(session.clone());
                 self.broadcast_session_updated(&session);
             }
         }
@@ -2827,12 +2840,62 @@ mod tests {
                 ),
             ]
         );
-        // Still offered: it was not started.
-        assert_eq!(
-            daemon.require_session("deleted").unwrap().interrupted_while,
-            Some(InterruptedWhile::Idle)
-        );
+        // No longer offered: resuming it was asked for, and why it could not was said.
+        assert_eq!(daemon.require_session("deleted").unwrap().interrupted_while, None);
+        assert!(daemon.sessions.borrow().interrupted.is_empty());
         assert!(daemon.sessions.borrow().restarting.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_fails_to_resume_after_the_offer_is_no_longer_offered() {
+        // Two Antigravity sessions in one directory, neither with a known conversation: `s` refuses both (their last
+        // conversation there is not taken), after the offer was already withdrawn from the daemon's map.
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = daemon(dir.path());
+        daemon.sessions.borrow_mut().interrupted = HashMap::from([
+            ("one".to_owned(), InterruptedWhile::Idle),
+            ("two".to_owned(), InterruptedWhile::Working),
+        ]);
+        for id in ["one", "two"] {
+            daemon.set_session(record(json!({
+                "id": id,
+                "program": "agy",
+                "command": "agy",
+                "cwd": "/code/shared",
+                "repoRoot": "/code/shared",
+                "exitReason": "interrupted",
+                "launchId": format!("launch-{id}"),
+                "agentStartedAt": "2026-01-01T00:00:00.000Z",
+            })));
+        }
+        let outcomes = local(daemon.restart_sessions(&["one".to_owned()], 80, 24));
+        assert!(
+            outcomes[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("conversation ID is unknown")),
+            "{outcomes:?}"
+        );
+        let offered = |id: &str| daemon.require_session(id).unwrap().interrupted_while;
+        // The session list agrees with the map: the next window does not offer it again.
+        assert_eq!(offered("one"), None);
+        assert_eq!(offered("two"), Some(InterruptedWhile::Working));
+        // A refused `s` withdraws the offer too.
+        assert!(local(daemon.restart_session("two", 80, 24, Some(RestartMode::Resume), None)).is_err());
+        assert_eq!(offered("two"), None);
+        assert!(daemon.sessions.borrow().interrupted.is_empty());
+    }
+
+    #[test]
+    fn dismissing_clears_an_offer_the_session_list_still_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = daemon(dir.path());
+        daemon.sessions.borrow_mut().interrupted = HashMap::from([("stale".to_owned(), InterruptedWhile::Idle)]);
+        daemon.set_session(record(json!({"id": "stale", "exitReason": "interrupted"})));
+        // Gone from the map without the held record projected again (as an older daemon left it).
+        daemon.sessions.borrow_mut().interrupted.clear();
+        daemon.dismiss_interrupted(&["stale".to_owned()]);
+        assert_eq!(daemon.require_session("stale").unwrap().interrupted_while, None);
     }
 
     #[test]
