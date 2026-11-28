@@ -92,11 +92,10 @@ fn isolated_terminal_ui_trust_raw_json_editing_filters_and_quit() {
     assert_eq!(trusted_count(&read_json(&home, "config.json")), 0);
     assert!(home.join("worktrees").join("wt1").exists());
     assert!(!home.join("worktrees").join("wt1").join("repo-setup-ran").exists());
-    // r lists Dev, then the untrusted repository action, marked; choosing it reviews first, Esc returns to the list.
+    // r lists the untrusted repository action, marked; choosing it reviews first, Esc returns to the list.
     ui.press("r");
     ui.screen("· needs trust");
-    ui.press("j");
-    ui.screen("Selected command");
+    ui.screen("not trusted yet: Enter shows it for review");
     ui.press("\r");
     ui.screen("About to run the repository action test: npm test");
     ui.screen("s cancel");

@@ -29,7 +29,7 @@ use deckhand_core::workspace::workspace_key;
 use deckhand_protocol::BUILD_VERSION;
 use deckhand_protocol::data::{RightPaneTab, SessionRecord, SessionStatus};
 
-use crate::app::modes::action_picker::{ActionPickerPaneProps, DevRow, render_action_picker_pane};
+use crate::app::modes::action_picker::{ActionPickerPaneProps, render_action_picker_pane};
 use crate::app::modes::confirm::{
     KillConfirmPaneProps, KillOptionKind, MergeConfirmPaneProps, RemoveConfirmPaneProps, current_kill_options,
     kill_loading, kill_tried_lines, merge_lines_of, render_conflict_pane, render_kill_dialog, render_merge_pane,
@@ -61,9 +61,7 @@ use crate::panes::dev::{DevPaneProps, render_dev_pane};
 use crate::panes::preview::{PreviewPaneProps, preview_body, render_preview_pane};
 use crate::panes::sidebar::{FilterMenu, SidebarProps, render_sidebar};
 use crate::panes::tabs::{TabBadges, open_step_count, render_tab_bar};
-use crate::panes::terminal::{
-    TerminalPaneProps, action_status, has_action, render_terminal_pane, shell_label, shells, shown_shell, typed_screen,
-};
+use crate::panes::terminal::{TerminalPaneProps, render_terminal_pane, shell_label, shells, shown_shell, typed_screen};
 use crate::primitives::{
     Border, Row, Seg, TextStyle, Wrap, bordered, clear_area, dim_area, draw_rows, row_text, row_width, space_between,
     string_width, truncate_row,
@@ -434,8 +432,6 @@ fn footer_rows_for(app: &App, derived: &Derived) -> [Row; 2] {
         ),
         Mode::Tasks | Mode::Worktrees => (flow_hint(app, derived, cols).unwrap_or_default(), THEME.hint),
         mode => {
-            let action = &app.panes.action;
-            let showing = app.showing_action();
             let dev_switch = app.next_dev_process().map(|next| format!("v {next}"));
             let terminal = &app.panes.terminal;
             let mine = selected.is_some_and(|session| terminal.session_id.as_deref() == Some(session.id.as_str()));
@@ -444,26 +440,21 @@ fn footer_rows_for(app: &App, derived: &Derived) -> [Row; 2] {
             } else {
                 vec![0]
             };
-            let with_action = has_action(selected, action);
             let shown = shown_shell(terminal, app.panes.terminal_view);
-            // What v shows next: the next shell, then the action, then the first shell again.
+            // Not in the TS: the Terminal tab shows only shells: what v shows next (the next shell, then the first
+            // again), and T, which lists them (new, close, restart).
             let next = ids.iter().position(|id| *id == shown).and_then(|at| ids.get(at + 1));
-            let action_hint = || {
-                format!(
-                    "v {} {}",
-                    action.name.as_deref().unwrap_or("action"),
-                    action_status(action).text
-                )
-            };
-            let terminal_action = (with_action || ids.len() > 1).then(|| TerminalActionHint {
-                switch_hint: match next {
-                    _ if showing => format!("v {}", shell_label(terminal, ids[0])),
-                    Some(id) => format!("v {}", shell_label(terminal, *id)),
-                    None if with_action => action_hint(),
-                    None => format!("v {}", shell_label(terminal, ids[0])),
+            let terminal_action = Some(TerminalActionHint {
+                switch_hint: if ids.len() > 1 {
+                    format!(
+                        "v {} • T shells",
+                        shell_label(terminal, next.copied().unwrap_or(ids[0]))
+                    )
+                } else {
+                    "T new shell".to_owned()
                 },
-                finished: showing && !action.live,
-                shows_shell: !showing,
+                finished: false,
+                shows_shell: true,
             });
             let notes_hint = if mode == Mode::NotesFocus {
                 flow_hint(app, derived, cols)
@@ -736,10 +727,12 @@ fn render_tabbed_pane_for(app: &mut App, derived: &Derived, buf: &mut Buffer, ar
             crate::app::modes::preview_select::draw_selection(app, buf, body);
         }
         RightPaneTab::Terminal => {
+            // Not in the TS: the Terminal tab shows only shells; actions show under the run list (`r`).
+            let no_action = deckhand_protocol::data::ActionRecord::default();
             let props = TerminalPaneProps {
                 session: selected,
                 terminal: &app.panes.terminal,
-                action: &app.panes.action,
+                action: &no_action,
                 view: app.panes.terminal_view,
                 focused: app.mode == Mode::TerminalFocus,
             };
@@ -931,25 +924,24 @@ fn render_content_for(app: &mut App, derived: &Derived, buf: &mut Buffer, area: 
         Mode::PickAction => {
             let project = app.action_picker.action_project.as_ref();
             let action = &app.panes.action;
-            let running =
-                (action.session_id == project.and_then(|project| project.session_id.clone())).then_some(action);
-            let dev = app.run_list_has_dev().then(|| DevRow {
-                running: selected.is_some_and(|session| {
-                    session.dev_running == Some(true)
-                        || (app.panes.dev.session_id.as_deref() == Some(session.id.as_str()) && app.panes.dev.live)
-                }),
-            });
+            let last = (action.session_id.is_some()
+                && action.session_id == project.and_then(|project| project.session_id.clone())
+                && action.command.as_deref().is_some_and(|command| !command.is_empty()))
+            .then_some(action);
             let processes = app.run_list_processes();
             let shells = app.run_list_shells();
             let props = ActionPickerPaneProps {
+                kind: app.action_picker.kind,
                 project: project.map(|project| &project.project),
-                running,
-                dev,
+                last,
                 processes: &processes,
                 shells: &shells,
                 selected_index: app.action_picker.action_index,
+                output_scroll: app.action_picker.output_scroll,
             };
-            render_action_picker_pane(&props, buf, right);
+            let output = render_action_picker_pane(&props, buf, right);
+            app.action_picker.output_page = output.page;
+            app.action_picker.output_max = output.max;
         }
         Mode::PickWorktree => {
             let worktrees = filtered_worktrees(&app.create.worktrees, &app.create.worktree_query);
@@ -1210,8 +1202,9 @@ pub fn browse_hint_parts(input: &FooterHintInput<'_>) -> Vec<HintPart> {
             } else {
                 "D start Dev"
             };
+            // Not in the TS: with named processes, T lists them to start or stop one alone.
             Some(match input.dev_switch {
-                Some(switch) => format!("{switch} • {toggle}"),
+                Some(switch) => format!("{switch} • {toggle} • T processes"),
                 None => toggle.to_owned(),
             })
         }

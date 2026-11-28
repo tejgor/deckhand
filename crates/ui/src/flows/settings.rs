@@ -1321,7 +1321,7 @@ impl SettingsFlow {
             lines.push(colored(problem, THEME.error));
         }
         lines.push(line(
-            "Its label in the Dev tab and the run list (r) · Enter keeps the suggestion",
+            "Its label in the Dev tab and its process list (T) · Enter keeps the suggestion",
         ));
         lines.push(line(ACTION_NAME_RULES));
         Some(lines)

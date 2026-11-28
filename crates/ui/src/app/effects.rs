@@ -919,6 +919,13 @@ fn watch_effects(app: &mut App, derived: &Derived) {
         active: tab == RightPaneTab::Terminal,
         ..base.clone()
     };
+    // Not in the TS: the last action shows under the run list (`r`), so it is watched while that is open.
+    let action_pane = PaneWatchDeps {
+        active: app.mode == Mode::PickAction
+            && app.action_picker.kind == crate::app::modes::action_picker::RunListKind::Actions,
+        cols: crate::app::modes::action_picker::output_cols(app),
+        ..pane.clone()
+    };
     watch_terminal(
         app,
         PaneWatchDeps {
@@ -928,7 +935,7 @@ fn watch_effects(app: &mut App, derived: &Derived) {
             ..pane.clone()
         },
     );
-    watch_action(app, pane);
+    watch_action(app, action_pane);
     watch_changes(
         app,
         PaneWatchDeps {

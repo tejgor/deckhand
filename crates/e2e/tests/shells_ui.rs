@@ -28,10 +28,11 @@ fn a_second_shell_opens_takes_keys_without_attaching_and_closes() {
         Duration::from_secs(10),
     );
 
-    // The Terminal tab's shell, then a second one from the run list (its last row).
+    // The Terminal tab's shell, then a second one from its list (T, its last row).
     ui.press("t");
     ui.screen_within("● live", UI_WAIT);
-    ui.press("r");
+    ui.screen("T new shell");
+    ui.press("T");
     ui.screen("+ New shell");
     ui.press("G");
     ui.screen("enter open a shell");
@@ -55,8 +56,8 @@ fn a_second_shell_opens_takes_keys_without_attaching_and_closes() {
     ui.press("v");
     wait_for(&|| ui.screen_text(), |frame| !frame.contains("two-2"), UI_WAIT);
 
-    // x twice on its run-list row closes the second shell.
-    ui.press("r");
+    // x twice on its row in T closes the second shell.
+    ui.press("T");
     ui.screen("Shell 2");
     ui.press("G");
     ui.screen("enter open a shell");

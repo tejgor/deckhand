@@ -73,7 +73,7 @@ use crate::input::{KeyEvent, terminal_input};
 use crate::panes::details::{details_viewport, scroll_details};
 use crate::panes::dev::{dev_processes, selected_process_index};
 use crate::panes::help::HelpOutcome;
-use crate::panes::terminal::{TerminalView, has_action, shell_label, shells, shown_shell};
+use crate::panes::terminal::{shell_label, shells, shown_shell};
 use crate::theme::THEME;
 
 /// TS: app.tsx RIGHT_TABS (Tab / ] order).
@@ -810,17 +810,9 @@ impl App {
     }
 
     /// TS `showingAction`: the Terminal tab shows the workspace's last action.
-    pub fn showing_action(&self) -> bool {
-        self.browse.active_tab == RightPaneTab::Terminal
-            && self.panes.terminal_view == TerminalView::Action
-            && has_action(self.selected_session().as_ref(), &self.panes.action)
-    }
-
-    /// TS `activeAttachTarget`.
+    /// TS `activeAttachTarget`. Not in the TS: the Terminal tab shows only shells; an action is opened full screen
+    /// from the run list (`r`).
     pub fn active_attach_target(&self) -> AttachTarget {
-        if self.showing_action() {
-            return AttachTarget::Action;
-        }
         match self.browse.active_tab {
             RightPaneTab::Terminal => AttachTarget::Terminal,
             RightPaneTab::Git => AttachTarget::Git,

@@ -241,7 +241,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "v",
-                text: "On Terminal: the next shell, then the last action",
+                text: "On Terminal: the next shell",
             },
             HelpLine::Key {
                 keys: "v",
@@ -455,15 +455,15 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
         lines: &[
             HelpLine::Key {
                 keys: "r",
-                text: "Run: Dev, your actions, the shells, + New shell (up to 4); Enter starts what is stopped, shows what runs",
+                text: "Your actions, with the last one's output under the list (J/K scroll); Enter runs, o full screen",
+            },
+            HelpLine::Key {
+                keys: "T",
+                text: "The shells (+ New shell, up to 4); on the Dev tab, its processes, to start or stop one alone",
             },
             HelpLine::Key {
                 keys: "x",
-                text: "In the run list, twice: stop the row, close or restart a shell",
-            },
-            HelpLine::Key {
-                keys: "r",
-                text: "In the run list, with several Dev processes: a row for each after Dev; Enter starts or shows it, x x stops it",
+                text: "In those lists, twice: stop the row, close a shell, or restart the first shell",
             },
             HelpLine::Key {
                 keys: "d  D",
@@ -479,7 +479,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 note: "Dev runs in one worktree of a repository at a time, since they share its ports: starting it in one worktree stops it in the others.",
             },
             HelpLine::Note {
-                note: "An action runs in its own process beside the shell and Dev, one at a time per worktree, and shows on the Terminal tab (v: back to the shell); Enter opens it while it runs; its output and exit code stay until the next one.",
+                note: "An action runs in its own process beside the shells and Dev, one at a time per worktree; its output and exit code stay under r's list until the next one. The Terminal tab is only your shells (v switches).",
             },
             HelpLine::Note {
                 note: "Set the Dev command, actions and a setup command for new worktrees in Settings (C).",
@@ -598,8 +598,8 @@ mod tests {
     fn guide_explains_multiple_dev_processes_and_worktree_exclusivity() {
         let dev = topic_text("Dev & actions");
         for instruction in [
-            "a row for each after Dev",
-            "Enter starts or shows it, x x stops it",
+            "on the Dev tab, its processes, to start or stop one alone",
+            "In those lists, twice: stop the row",
             "+ Add a process",
             "splits to show each one's output",
             "starting it in one worktree stops it in the others",

@@ -2,28 +2,28 @@
 
 
 
+
+
   ╭────────────────────────────────────────────────────────────────────────────────────────────╮
   │                                                                                            │
   │ Run                                                                                        │
   │ "needs trust": from deckhand.json, reviewed first                                          │
   │                                                                                            │
-  │ ❯ Dev          dev                                                               ○ stopped │
-  │   test         echo tests-ok                                                 · needs trust │
-  │   Shell        the worktree's shell · x restarts it                                        │
-  │   + New shell  another shell in this worktree                                              │
+  │ ❯ test  echo tests-ok                                                        · needs trust │
   │                                                                                            │
   │ ╭────────────────────────────────────────────────────────────────────────────────────────╮ │
-  │ │ Dev                                                                                    │ │
-  │ │ dev                                                                                    │ │
-  │ │ Enter starts it in this worktree; its output is on the Dev tab, shared by every        │ │
-  │ │ session there.                                                                         │ │
+  │ │ test                                                                                   │ │
+  │ │ $ echo tests-ok                                                                        │ │
+  │ │ From this repo's deckhand.json, not trusted yet: Enter shows it for review before      │ │
+  │ │ anything runs.                                                                         │ │
+  │ │ Enter runs it in this worktree, in its own process (your shells and Dev keep running); │ │
+  │ │ its output shows here.                                                                 │ │
   │ ╰────────────────────────────────────────────────────────────────────────────────────────╯ │
   │                                                                                            │
-  │                                                                                            │
-  │                                                                                            │
-  │ enter start Dev • esc cancel                                                               │
+  │ enter run • esc close                                                                      │
   │                                                                                            │
   ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+
 
 
 

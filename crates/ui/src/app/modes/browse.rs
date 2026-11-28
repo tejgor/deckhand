@@ -31,11 +31,11 @@ use indexmap::IndexMap;
 
 use crate::app::layout::{SIDEBAR_PERCENT_STEP, measure_sidebar, normalize_sidebar_percent};
 use crate::app::modes::{action_picker, confirm, create, filter, workspace_info};
-use crate::app::state::{App, AppCallback, Mode, ReviewLabels};
+use crate::app::state::{App, Mode, ReviewLabels};
 use crate::app::{RIGHT_TABS, ReviewOptions, hint_short, truthy};
 use crate::keymap::{Binding, HelpRef, KeySpec, Keymap, NamedKey};
 use crate::panes::dev::dev_processes;
-use crate::panes::terminal::{TerminalView, has_action, shells, shown_shell};
+use crate::panes::terminal::{TerminalView, shells, shown_shell};
 
 /// The browse view's keys (keysDocumented: every one in the ? guide).
 pub static KEYMAP: Keymap = &[
@@ -97,7 +97,12 @@ pub static KEYMAP: Keymap = &[
     },
     Binding {
         keys: &[KeySpec::Char("r")],
-        action: "run list",
+        action: "run an action",
+        help: HelpRef::Topic("Dev & actions"),
+    },
+    Binding {
+        keys: &[KeySpec::Char("T")],
+        action: "the shells (on Dev: its processes): new, show, close, restart",
         help: HelpRef::Topic("Dev & actions"),
     },
     Binding {
@@ -177,7 +182,7 @@ pub static KEYMAP: Keymap = &[
     },
     Binding {
         keys: &[KeySpec::Char("v")],
-        action: "Terminal: the shell or the last action; Dev: the next process",
+        action: "Terminal: the next shell; Dev: the next process",
         help: HelpRef::Topic("Panes"),
     },
     Binding {
@@ -268,7 +273,7 @@ fn is_digit(text: &str) -> bool {
 }
 
 /// TS `selectedWorkspace` of a session (a truthy workspace key).
-fn workspace_of(session: &SessionRecord) -> Option<String> {
+pub(crate) fn workspace_of(session: &SessionRecord) -> Option<String> {
     workspace_key(session).filter(|key| !key.is_empty())
 }
 
@@ -395,9 +400,13 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         return;
     }
     if text == "r" {
-        // The run list: the worktree's Dev command first, then every action of the session's repository (untrusted
-        // repository ones are reviewed when chosen).
+        // The run list: the actions of the session's repository (untrusted repository ones are reviewed when chosen).
         action_picker::open_run_list(app);
+        return;
+    }
+    // Not in the TS: T lists what the tab runs: the worktree's shells, or on the Dev tab its Dev processes.
+    if text == "T" {
+        action_picker::open_tab_list(app);
         return;
     }
     if text == "b" {
@@ -492,7 +501,7 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         return;
     }
     if text == "D" {
-        run_dev(app, None, false);
+        run_dev(app);
         return;
     }
     // The Dev tab selects the next of its named processes (enter attaches the selected one).
@@ -502,34 +511,23 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         }
         return;
     }
-    // The Terminal tab cycles through the worktree's shells and its last action.
+    // The Terminal tab cycles through the worktree's shells (actions show in the run list, r).
     if text == "v"
         && app.browse.active_tab == RightPaneTab::Terminal
         && let Some(session) = selected.as_ref()
     {
-        let with_action = has_action(Some(session), &app.panes.action);
         let mine = app.panes.terminal.session_id.as_deref() == Some(session.id.as_str());
         let ids: Vec<i64> = if mine {
             shells(&app.panes.terminal).iter().map(|shell| shell.id).collect()
         } else {
             vec![0]
         };
-        if ids.len() < 2 && !with_action {
-            app.set_error(Some(
-                "No action has run in this worktree yet, and it has one shell; r runs an action or opens a shell"
-                    .to_owned(),
-            ));
+        if ids.len() < 2 {
+            app.set_status(Some("This worktree has one shell: T opens another".to_owned()));
             return;
         }
-        let mut views: Vec<TerminalView> = ids.into_iter().map(TerminalView::Shell).collect();
-        if with_action {
-            views.push(TerminalView::Action);
-        }
-        let current = if app.showing_action() {
-            TerminalView::Action
-        } else {
-            TerminalView::Shell(shown_shell(&app.panes.terminal, app.panes.terminal_view))
-        };
+        let views: Vec<TerminalView> = ids.into_iter().map(TerminalView::Shell).collect();
+        let current = TerminalView::Shell(shown_shell(&app.panes.terminal, app.panes.terminal_view));
         let at = views.iter().position(|view| *view == current).unwrap_or(0);
         app.panes.terminal_view = views[(at + 1) % views.len()];
         return;
@@ -1182,12 +1180,6 @@ fn step_into_shell(app: &mut App, session: &SessionRecord) {
         )));
         return;
     }
-    if app.showing_action() {
-        app.set_status(Some(
-            "→ types into a shell: v switches to one (Enter opens the action full screen)".to_owned(),
-        ));
-        return;
-    }
     let terminal = &app.panes.terminal;
     let shell = shown_shell(terminal, app.panes.terminal_view);
     let running = shells(terminal).iter().any(|view| view.id == shell && view.live);
@@ -1201,9 +1193,9 @@ fn step_into_shell(app: &mut App, session: &SessionRecord) {
     app.set_mode(Mode::TerminalFocus);
 }
 
-/// TS `runDev`: start (after reviewing an untrusted repository devCommand) or stop the worktree's Dev; `back` is
-/// where Esc from the review returns, and `show` switches to the Dev tab once Dev starts.
-pub fn run_dev(app: &mut App, back: Option<AppCallback>, show: bool) {
+/// TS `runDev` (D): start (after reviewing an untrusted repository devCommand) or stop the worktree's Dev, staying on
+/// the tab you are on.
+pub fn run_dev(app: &mut App) {
     let Some(session) = app.selected_session() else {
         return;
     };
@@ -1213,19 +1205,18 @@ pub fn run_dev(app: &mut App, back: Option<AppCallback>, show: bool) {
     }
     if dev_running(app, &session) {
         app.set_mode(Mode::Browse);
-        toggle_dev_selected(app, show);
+        toggle_dev_selected(app);
         return;
     }
-    let resume = Rc::new(move |app: &mut App, _project: Option<ProjectInfo>| {
+    let resume = Rc::new(|app: &mut App, _project: Option<ProjectInfo>| {
         app.set_mode(Mode::Browse);
-        toggle_dev_selected(app, show);
+        toggle_dev_selected(app);
     });
     // TS `project.effective.devCommand?.trim()`.
     fn fallback(project: &ProjectInfo) -> String {
         js_trim(project.effective.dev_command_text().unwrap_or("")).to_owned()
     }
     let options = ReviewOptions {
-        back,
         gate: Some(Rc::new(|project: &ProjectInfo| {
             project.needs_review
                 && project
@@ -1280,8 +1271,8 @@ pub fn run_dev(app: &mut App, back: Option<AppCallback>, show: bool) {
     app.review_then(&cwd, Some(resume), options);
 }
 
-/// TS `toggleDevSelected`: start or stop the selected workspace's Dev; `show` switches to the Dev tab once it starts.
-pub fn toggle_dev_selected(app: &mut App, show: bool) {
+/// TS `toggleDevSelected`: start or stop the selected workspace's Dev, staying on the tab you are on.
+pub fn toggle_dev_selected(app: &mut App) {
     let (Some(client), Some(session)) = (app.client(), app.selected_session()) else {
         return;
     };
@@ -1332,9 +1323,6 @@ pub fn toggle_dev_selected(app: &mut App, show: bool) {
                 };
                 let live = keep_newer_dev(app, next, updates).unwrap_or(live);
                 upsert_dev_running(app, &session, live);
-                if show {
-                    app.set_active_tab(RightPaneTab::Dev);
-                }
                 // Says plainly what started, where its output is (unless it is on screen) and how to stop it.
                 app.set_status(Some(format!(
                     "Started Dev{}{} · {}D stops it",
@@ -1857,13 +1845,6 @@ pub fn open_selected(app: &mut App, input: &Input) {
         return;
     }
     let target = app.active_attach_target();
-    if target == AttachTarget::Action && !app.panes.action.live {
-        app.set_error(Some(format!(
-            "{} has finished; r runs an action again (v shows the shell)",
-            app.panes.action.name.as_deref().unwrap_or("The action")
-        )));
-        return;
-    }
     if !app.active_pane_ready_for_attach() {
         app.set_error(Some(format!(
             "{} tab is still loading; wait for it to appear before attaching",
@@ -2655,24 +2636,91 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn v_switches_the_terminal_between_shell_and_action() {
+    fn t_lists_the_tabs_shells_or_dev_processes_once_its_config_is_read() {
+        local(async {
+            let (mut app, mut rx) = with_sessions(1);
+            app.data.repo_sessions[0].worktree = Some(worktree("/repo/wt"));
+            let mut daemon = Daemon::connect(&mut app);
+            // Without a workspace there is nothing to list.
+            app.data.repo_sessions[0].requested_worktree_mode = Some(WorktreeMode::New);
+            app.data.repo_sessions[0].worktree = None;
+            handle_browse(&mut app, &text("T"));
+            assert!(
+                app.messages
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("No shells or Dev here: ")),
+                "{:?}",
+                app.messages.error
+            );
+            app.data.repo_sessions[0].requested_worktree_mode = None;
+            app.data.repo_sessions[0].worktree = Some(worktree("/repo/wt"));
+            // On the Terminal tab: the shells.
+            app.set_active_tab(RightPaneTab::Terminal);
+            handle_browse(&mut app, &text("T"));
+            // The watches the list opens with are answered; then its config is read.
+            for _ in 0..2 {
+                let request = daemon.next().await;
+                daemon
+                    .ok(&request, json!({"content": "", "live": false, "sessionId": "s0"}))
+                    .await;
+            }
+            apply(&mut app, &mut rx).await;
+            let request = daemon.next().await;
+            assert_eq!(request["type"], "project-info");
+            let project = json!({
+                "root": "/repo", "trustRoot": "/repo", "config": {}, "exists": true, "fingerprint": "fp",
+                "trusted": true, "needsReview": false, "effective": {}
+            });
+            daemon.ok(&request, project.clone()).await;
+            apply(&mut app, &mut rx).await;
+            assert_eq!(app.mode, Mode::PickAction);
+            assert_eq!(app.action_picker.kind, action_picker::RunListKind::Shells);
+            // On the Dev tab with one Dev command: nothing to list one by one, and it says so.
+            app.set_mode(Mode::Browse);
+            app.set_active_tab(RightPaneTab::Dev);
+            handle_browse(&mut app, &text("T"));
+            // The watches the list opens with are answered; then its config is read.
+            for _ in 0..2 {
+                let request = daemon.next().await;
+                daemon
+                    .ok(&request, json!({"content": "", "live": false, "sessionId": "s0"}))
+                    .await;
+            }
+            apply(&mut app, &mut rx).await;
+            let request = daemon.next().await;
+            daemon.ok(&request, project).await;
+            apply(&mut app, &mut rx).await;
+            assert_eq!(app.mode, Mode::Browse);
+            assert!(
+                app.messages
+                    .status_message
+                    .as_deref()
+                    .is_some_and(|status| status.starts_with("Dev runs one command")),
+                "{:?}",
+                app.messages.status_message
+            );
+        });
+    }
+
+    #[test]
+    fn v_switches_the_terminal_between_its_shells_only() {
         let (mut app, _rx) = with_sessions(1);
         handle_browse(&mut app, &text("v"));
         assert_eq!(app.messages.error, None);
         app.set_active_tab(RightPaneTab::Terminal);
         handle_browse(&mut app, &text("v"));
         assert_eq!(
-            app.messages.error.as_deref(),
-            Some("No action has run in this worktree yet, and it has one shell; r runs an action or opens a shell")
+            app.messages.status_message.as_deref(),
+            Some("This worktree has one shell: T opens another")
         );
+        // An action that ran is not one of the views: it shows under the run list (r).
         app.panes.action.session_id = Some("s0".to_owned());
         app.panes.action.workspace = Some("/repo".to_owned());
         app.panes.action.command = Some("npm test".to_owned());
         handle_browse(&mut app, &text("v"));
-        assert_eq!(app.panes.terminal_view, TerminalView::Action);
-        handle_browse(&mut app, &text("v"));
         assert_eq!(app.panes.terminal_view, TerminalView::Shell(0));
-        // Several shells: each in turn, then the action, then the first again.
+        // Several shells: each in turn, then the first again.
         app.panes.terminal = serde_json::from_value(json!({
             "content": "", "live": true, "sessionId": "s0", "workspace": "/repo",
             "shells": [{"id": 0, "content": "", "live": true}, {"id": 3, "content": "", "live": true}],
@@ -2685,7 +2733,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             seen,
-            [TerminalView::Shell(3), TerminalView::Action, TerminalView::Shell(0)]
+            [TerminalView::Shell(3), TerminalView::Shell(0), TerminalView::Shell(3)]
         );
     }
 
@@ -2710,20 +2758,6 @@ pub(crate) mod tests {
         assert_eq!(app.mode, Mode::TerminalFocus);
         assert_eq!(app.preview_focus.shell, Some(2));
         assert_eq!(app.preview_focus.session_id.as_deref(), Some("s0"));
-        // The action shown: v switches to a shell first.
-        app.set_mode(Mode::Browse);
-        app.panes.action.session_id = Some("s0".to_owned());
-        app.panes.action.workspace = Some("/repo/wt".to_owned());
-        app.panes.action.command = Some("npm test".to_owned());
-        app.panes.terminal_view = TerminalView::Action;
-        step_into_pane(&mut app);
-        assert_eq!(app.mode, Mode::Browse);
-        assert!(
-            app.messages
-                .status_message
-                .as_deref()
-                .is_some_and(|status| status.starts_with("→ types into a shell: v switches to one"))
-        );
     }
 
     #[test]
@@ -2843,17 +2877,6 @@ pub(crate) mod tests {
             Some("Git tab is still loading; wait for it to appear before attaching")
         );
         app.set_active_tab(RightPaneTab::Terminal);
-        app.panes.action.session_id = Some("s0".to_owned());
-        app.panes.action.workspace = Some("/repo".to_owned());
-        app.panes.action.command = Some("npm test".to_owned());
-        app.panes.action.name = Some("test".to_owned());
-        app.panes.terminal_view = TerminalView::Action;
-        handle_browse(&mut app, &enter);
-        assert_eq!(
-            app.messages.error.as_deref(),
-            Some("test has finished; r runs an action again (v shows the shell)")
-        );
-        app.panes.terminal_view = TerminalView::Shell(0);
         handle_browse(&mut app, &enter);
         assert_eq!(
             app.messages.error.as_deref(),

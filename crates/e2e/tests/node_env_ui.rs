@@ -30,11 +30,9 @@ fn node_env_production_set_for_the_ui_never_reaches_agents_or_actions() {
     ui.screen("Name: envs");
     ui.press("\r");
     ui.screen("agent node-env=[]");
-    // r: Dev first, then the global env action.
+    // r: the global env action; its output shows under the list.
     ui.press("r");
-    ui.screen("○ stopped");
-    ui.press("j");
-    ui.screen("Selected command");
+    ui.screen("enter run • esc close");
     ui.press("\r");
     ui.screen("action node-env=[]");
 }

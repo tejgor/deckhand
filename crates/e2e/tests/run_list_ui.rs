@@ -32,9 +32,10 @@ fn path_with(bin: &Path) -> String {
     format!("{}:{existing}", bin.display())
 }
 
-// ported from tests/runListUi.test.ts: x in the run list stops the running action from the Dev row too
+// ported from tests/runListUi.test.ts. Not in the TS: the run list holds only actions; the running one's output
+// shows under it, and x twice on its row stops it.
 #[test]
-fn x_in_the_run_list_stops_the_running_action_from_the_dev_row_too() {
+fn r_runs_an_action_shows_its_output_under_the_list_and_x_stops_it() {
     let sandbox = Sandbox::new("ui");
     let home = sandbox.dev_home();
     let bin = home.join("bin");
@@ -67,24 +68,17 @@ fn x_in_the_run_list_stops_the_running_action_from_the_dev_row_too() {
     ui.press("\r");
     ui.screen("fake agent ready");
     ui.press("r");
-    ui.screen("○ stopped");
-    ui.press("j");
-    ui.screen("Selected command");
+    ui.screen("❯ slow");
+    ui.screen("enter run • esc close");
     ui.press("\r");
-    ui.screen("│ slow-started"); // its output in the pane, not the command line in the run list
-    // Its output shows while starting it still holds the UI busy (keys are dropped then): wait for the latest frame to
-    // be idle before pressing r again: back on the session (its footer drawn, so not a half-drawn frame) without Working…,
-    // which is drawn below that footer.
+    // Its output under the list, live (not the command line, which starts with `$`).
+    ui.screen("│ slow-started");
+    // Starting it holds the UI busy (keys are dropped then): wait for the list's idle hint for the running action.
     wait_for(
         || ui.screen_text(),
-        |frame| frame.contains("q quit") && !frame.contains("Working…"),
+        |frame| frame.contains("x stop") && !frame.contains("Working…"),
         Duration::from_secs(30),
     );
-    // Back in the run list, on the Dev row: the running action is named. On its own row x twice stops it.
-    ui.press("r");
-    ui.screen("slow is still running in this worktree: x twice on its row stops it.");
-    ui.press("j");
-    ui.screen("x stop slow");
     ui.press("x");
     ui.screen("x again stops slow");
     ui.press("x");

@@ -187,7 +187,9 @@ impl Mode {
     /// Not in the TS: a dialog, or a full-pane confirmation (merge and its conflicts), whose body scrolls with
     /// J/K (PgUp/PgDn). Not `O`'s dialog: it is all fields, and its idea scrolls with its cursor.
     pub fn scrolls_body(self) -> bool {
-        (self.is_dialog() && self != Mode::EnterIdea) || matches!(self, Mode::ConfirmMerge | Mode::MergeConflicts)
+        // Not the run list: J/K scroll the action's output under it.
+        (self.is_dialog() && !matches!(self, Mode::EnterIdea | Mode::PickAction))
+            || matches!(self, Mode::ConfirmMerge | Mode::MergeConflicts)
     }
 }
 
@@ -507,8 +509,14 @@ pub struct ActionProject {
 /// pick-action mode (r, the run list).
 #[derive(Debug, Default)]
 pub struct ActionPickerState {
+    /// Not in the TS: which list is open (`r`: actions; `T`: shells or Dev processes).
+    pub kind: crate::app::modes::action_picker::RunListKind,
     pub action_project: Option<ActionProject>,
     pub action_index: usize,
+    /// Not in the TS: how far the last action's output is scrolled up from its end (J/K), and how it was last drawn.
+    pub output_scroll: usize,
+    pub output_page: usize,
+    pub output_max: usize,
     /// Not in the TS: the row (its menu key) whose stop or close waits for a second x.
     pub press_again: crate::press_again::PressAgain<String>,
 }
@@ -804,7 +812,11 @@ impl App {
                 dev_updates: 0,
                 dev_process: props.initial_dev_process.clone(),
                 action: empty_pane(),
-                terminal_view: props.initial_terminal_view.unwrap_or_default(),
+                // Not in the TS: the Terminal tab shows only shells now; an action view kept from before shows the first.
+                terminal_view: match props.initial_terminal_view.unwrap_or_default() {
+                    crate::panes::terminal::TerminalView::Action => crate::panes::terminal::TerminalView::Shell(0),
+                    view => view,
+                },
             },
             data: RepoData::default(),
             messages: Messages::default(),

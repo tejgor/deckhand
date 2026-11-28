@@ -35,10 +35,10 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `a` | Show the Notes tab |
 | `→`, `l` | Step into the pane: [type to the agent or a shell](#typing-to-the-agent), browse [Git changes](#git-changes) or [edit the notes](#notes-editor) |
 | `←`, `h`, `esc` | Step back out to the session list (typing to the agent: `ctrl+]`; the notes editor: `esc`) |
-| `enter`, `o` | Open full screen what the tab shows: the agent, the shell or action, lazygit or Dev |
+| `enter`, `o` | Open full screen what the tab shows: the agent, the shell, lazygit or Dev |
 | `enter` *(on Notes)* | Step into the tab: edit the note you last worked on (this session's at first), or the steps |
 | `o` *(on Notes)* | Edit that note in your terminal editor ([in vim](features.md#notes)) |
-| `v` *(on Terminal)* | Show the next of the worktree's [shells](features.md#several-shells), then its last action |
+| `v` *(on Terminal)* | Show the next of the worktree's [shells](features.md#several-shells) |
 | `v` *(on Dev)* | Select the next [Dev process](features.md#several-dev-processes); `enter` opens the selected one |
 | `E` | Open the session's directory in Cursor or VS Code (on Notes: the note you last worked on) |
 | `n` | New top-level session, or a `⑂` fork of the selected one ([forks](features.md#sessions-and-sub-sessions)) |
@@ -54,7 +54,8 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `U` | Mark the selected session's finished reply unread (`◆`), or read again ([unread replies](features.md#organizing-and-inspecting-sessions)) |
 | `m` | Merge the selected session's worktree into the current branch, uncommitted; `t` in the confirmation chooses another checkout ([merging](features.md#merging-and-done)) |
 | `M` | Set or clear the worktree's merged marker without merging |
-| `r` | Open the [run list](#run-list): Dev, your actions and the worktree's shells |
+| `r` | Open your [actions](#run-list), with the last one's output under the list |
+| `T` | List the worktree's [shells](#run-list) (new, show, close, restart); on the Dev tab, Dev's processes (start or stop one alone) |
 | `A` | Archive or unarchive the selected session (it keeps running) |
 | `backspace` | Archive the selected exited session; on an archived one, remove it for good ([archiving](features.md#organizing-and-inspecting-sessions)) |
 | `H` | Export and open a handoff ([handoffs](features.md#resume-and-handoffs)) |
@@ -173,7 +174,7 @@ While you type, the rest of the sidebar is dimmed (the selected row stays bright
 
 ## Attach
 
-`enter` or `o` attaches to the selected pane: the agent, the shell, lazygit, Dev or a running action. Every attached view gets a Deckhand status line, with a rule separating it from the pane: the session, the agent's state or the pane's name, how many other sessions need you and the detach key. It sits on the bottom row of every view, so the shell's and Dev's output still reaches your terminal's scrollback. A note opened in Vim or Neovim (`o` on Notes) shows the same bar in its status line, with the note keys (Ctrl+X toggles a checkbox, Ctrl+T adds an item) when there is room.
+`enter` or `o` attaches to the selected pane: the agent, the shell, lazygit or Dev. A running action opens full screen from `r` (`enter` on its row, or `o`). Every attached view gets a Deckhand status line, with a rule separating it from the pane: the session, the agent's state or the pane's name, how many other sessions need you and the detach key. It sits on the bottom row of every view, so the shell's and Dev's output still reaches your terminal's scrollback. A note opened in Vim or Neovim (`o` on Notes) shows the same bar in its status line, with the note keys (Ctrl+X toggles a checkbox, Ctrl+T adds an item) when there is room.
 
 | Key | Action |
 | --- | --- |
@@ -277,18 +278,20 @@ An editor's integrated terminal (Cursor, VS Code) may keep some `ctrl` keys for 
 
 ## Run list
 
-`r` lists what can run in the selected session's worktree: **Dev** first (then a row per [Dev process](features.md#several-dev-processes)), then your [actions](features.md#setup-and-actions), then a row per [shell](features.md#several-shells) and **+ New shell**. Every row follows one rule: `enter` starts what is stopped and shows what runs, and `x` twice stops it.
+`r` lists your [actions](features.md#setup-and-actions). The last one's output shows under the list, live while it runs, and its row says how it is doing (`● running`, `✓ exit 0`, `✗ exit 1`). `T` lists what the tab shows: on the Dev tab, Dev's [named processes](features.md#several-dev-processes); on any other tab, the worktree's [shells](features.md#several-shells) and **+ New shell**. Every list follows one rule: `enter` starts what is stopped and shows what runs, and `x` twice stops it.
 
 | Key | Action |
 | --- | --- |
 | `j`, `↓` / `k`, `↑` | Next / previous row |
 | `g`, `home` / `G`, `end` | First / last row |
-| `enter` | Start the row if it is stopped (an action from an untrusted `deckhand.json` is shown for review first); show it on its tab if it runs. On **+ New shell**: open another shell |
-| `x` `x` | Stop the selected row (Dev, a Dev process or the running action). On an extra shell: close it. On the first shell: restart it, killing whatever is stuck in it ([restarting](features.md#terminal-git-and-dev-panes)) |
-| `x` `x`, then `enter` | Restart anything else |
-| `esc`, `h`, `←` | Close the run list |
+| `enter` | Start the row if it is stopped (an action or Dev process from an untrusted `deckhand.json` is shown for review first). On the running action: open it full screen; on a running process or a shell: show it on its tab. On **+ New shell**: open another shell |
+| `o` | In `r`: open the running action full screen |
+| `J` / `K` (`pgdn` / `pgup`) | In `r`: scroll the last action's output newer / older |
+| `x` `x` | Stop the selected row (the running action or a Dev process). On an extra shell: close it. On the first shell: restart it, killing whatever is stuck in it ([restarting](features.md#terminal-git-and-dev-panes)) |
+| `x` `x`, then `enter` | Restart an action or a Dev process |
+| `esc`, `h`, `←` | Close the list |
 
-The running action's row says `● running`. Starting Dev stops it in the repository's [other worktrees](features.md#dev-in-one-worktree-at-a-time).
+Starting Dev, or one of its processes, stops it in the repository's [other worktrees](features.md#dev-in-one-worktree-at-a-time).
 
 ## Agents
 

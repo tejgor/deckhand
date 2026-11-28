@@ -342,16 +342,12 @@ fn dev_command_saved_in_settings_keeps_the_file_trusted() {
     ui.screen("D start Dev");
     ui.press("D");
     ui.screen("repo-42");
-    // An edit from outside Deckhand: the next start reviews it.
+    // An edit from outside Deckhand: the next start reviews it (the echo has exited, so D starts it again).
     fs::write(&file, format!("{}\n", json!({"devCommand": "echo outside-$((40+2))"}))).expect("outside edit");
-    ui.press("r");
-    ui.screen("reviewed first");
-    ui.press("\r");
+    ui.press("D");
     ui.screen("devCommand: echo outside-$((40+2))");
     ui.screen("s start echo fallback-$((40+2)) instead");
-    // Esc steps back to the run list, a second Esc to the session list.
-    ui.press("\x1b");
-    ui.screen("enter start Dev");
+    // Esc steps back to the session list.
     ui.press("\x1b");
     ui.screen("C settings");
 }

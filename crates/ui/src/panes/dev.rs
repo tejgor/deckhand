@@ -157,7 +157,7 @@ pub fn dev_rows(props: &DevPaneProps<'_>, width: usize, height: usize) -> Vec<Ro
 pub fn process_rows(process: &DevProcessRecord, selected: bool, width: usize, height: usize) -> Vec<Row> {
     let body_height = height.saturating_sub(1).max(1);
     let body = if process.content.is_empty() && !process.live {
-        "Not running. r starts it; D starts every process.".to_owned()
+        "Not running. T starts it alone; D starts every process.".to_owned()
     } else {
         process.content.clone()
     };
@@ -334,7 +334,7 @@ mod tests {
             "  api · run api                        ● live│▸ web · run web                     ○ stopped"
         );
         assert!(line(1).starts_with("api-up"));
-        assert!(line(1).contains("│Not running. r starts it"));
+        assert!(line(1).contains("│Not running. T starts it"));
         assert_eq!(selected_process_index(&record, Some("web")), 1);
         assert_eq!(selected_process_index(&record, Some("gone")), 0);
         let exited = DevProcessRecord {

@@ -1,0 +1,31 @@
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+  │                                                                                            │
+  │ Run                                                                                        │
+  │ Your actions, one at a time per worktree (global defaults and repository)                  │
+  │                                                                                            │
+  │ ❯ build  make build                                                               ✗ exit 1 │
+  │   lint   make lint                                                                         │
+  │                                                                                            │
+  │ ╭────────────────────────────────────────────────────────────────────────────────────────╮ │
+  │ │ build · ✗ exit 1 · K for older                                                         │ │
+  │ │ $ make build                                                                           │ │
+  │ │ FAIL test 68                                                                           │ │
+  │ │ FAIL test 69                                                                           │ │
+  │ │ FAIL test 70                                                                           │ │
+  │ │ FAIL test 71                                                                           │ │
+  │ │ FAIL test 72                                                                           │ │
+  │ │ FAIL test 73                                                                           │ │
+  │ │ FAIL test 74                                                                           │ │
+  │ │ FAIL test 75                                                                           │ │
+  │ │ FAIL test 76                                                                           │ │
+  │ │ FAIL test 77                                                                           │ │
+  │ │ FAIL test 78                                                                           │ │
+  │ │ FAIL test 79                                                                           │ │
+  │ │ FAIL test 80                                                                           │ │
+  │ ╰────────────────────────────────────────────────────────────────────────────────────────╯ │
+  │                                                                                            │
+  │ enter run again • J/K scroll • esc close                                                   │
+  │                                                                                            │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+
