@@ -35,7 +35,7 @@ use deckhand_core::display::{
 };
 use deckhand_core::jsstr::js_len;
 use deckhand_core::key::{Input, Key};
-use deckhand_core::session_features::{TaskTitleOf, filter_session_list, with_reply_read};
+use deckhand_core::session_features::{TaskTitleOf, filter_session_list, filter_session_list_keeping, with_reply_read};
 use deckhand_core::session_lines::line_title;
 use deckhand_core::session_order::{
     collapse_hides, filter_collapsed_sessions, partly_collapsed_hidden, session_descendants, sort_sessions_for_sidebar,
@@ -645,10 +645,13 @@ impl App {
         collapsed
     }
 
-    /// Not in the TS: the filter is one that collapses sub-sessions and folds the Exited section: the active view and
-    /// the all view (the others list only matches, and show every one).
+    /// Not in the TS: the filter is one that collapses sub-sessions and folds the Exited section: the ones that list
+    /// trees of work, active, running and all (attention, exited and archived list what they find, and show every one).
     pub fn collapses_in_filter(&self) -> bool {
-        matches!(self.browse.session_filter, SessionFilter::Active | SessionFilter::All)
+        matches!(
+            self.browse.session_filter,
+            SessionFilter::Active | SessionFilter::Running | SessionFilter::All
+        )
     }
 
     /// Not in the TS: the sidebar lists sessions in sections by state (`V` switches to your own order).
@@ -687,11 +690,25 @@ impl App {
         let list = std::cell::OnceCell::new();
         let title: TaskTitleOf<'_> =
             &|session: &SessionRecord| line_title(list.get_or_init(|| self.task_list()), &session.id);
-        let filtered = filter_session_list(
+        // Not in the TS: the row you are on stays until you move off it when it stops matching the filter (stopped or
+        // marked done in the active view, answered in the attention view): it was listed when the selection was last
+        // settled, with this filter and search. Archived, it goes (the filter decides that).
+        let keep = self.browse.selected_id.as_deref().filter(|id| {
+            let scope = &self.effects.selection_scope;
+            scope.as_ref().is_some_and(|(filter, query)| {
+                *filter == self.browse.session_filter && *query == self.browse.session_query
+            }) && self
+                .effects
+                .selection_sync
+                .as_ref()
+                .is_some_and(|(_, visible, _)| visible.iter().any(|listed| listed == id))
+        });
+        let filtered = filter_session_list_keeping(
             sessions,
             self.browse.session_filter,
             &self.browse.session_query,
             Some(title),
+            keep,
         );
         if self.sectioned() {
             // A folded Exited section keeps only the selected session, so the row you are on never vanishes.
@@ -1223,18 +1240,23 @@ impl App {
             return;
         };
         let current = self.browse.session_filter;
+        let lists = |filter| {
+            filter_session_list(&sessions, filter, "", None)
+                .iter()
+                .any(|session| session.id == session_id)
+        };
+        // Not in the TS: the active view lists live work only, so an exited or done session is shown in all.
         let filter = if truthy(target.archived_at.as_ref()) {
             SessionFilter::All
-        } else if filter_session_list(&sessions, current, "", None)
-            .iter()
-            .any(|session| session.id == session_id)
-        {
+        } else if lists(current) {
             current
-        } else {
+        } else if lists(SessionFilter::Active) {
             SessionFilter::Active
+        } else {
+            SessionFilter::All
         };
         self.browse.session_filter = filter;
-        if filter != SessionFilter::Active {
+        if !self.collapses_in_filter() {
             return;
         }
         let mut lineage: HashSet<String> = HashSet::from([session_id.to_owned()]);

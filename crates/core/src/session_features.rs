@@ -14,7 +14,7 @@ use crate::agent_signals::needs_attention;
 use crate::display::session_path_title_by;
 use crate::jsstr::{js_len, js_slice, js_split_whitespace, js_to_lower, js_trim, json_stringify_str};
 use crate::session_order::SessionLike;
-use deckhand_protocol::data::{AttentionState, ExitReason, SessionRecord, SessionStatus};
+use deckhand_protocol::data::{AttentionState, ExitReason, SessionRecord, SessionStatus, SetupState};
 /// TS: sessionFeatures.ts SessionFilter (persisted in ui-state.json, so defined by deckhand-protocol).
 pub use deckhand_protocol::records::SessionFilter;
 
@@ -114,12 +114,49 @@ pub fn reply_was_read(session: &SessionRecord) -> bool {
 /// TS: sessionFeatures.ts filterSessionList `taskTitle`: the title of the line a session is on, if any.
 pub type TaskTitleOf<'a> = &'a dyn Fn(&SessionRecord) -> Option<String>;
 
-/// TS: sessionFeatures.ts filterSessionList (`task_title`: the task a session works on, so search finds it).
+/// Not in the TS: whether `session` is live work, what the active view lists: not archived, and either still running
+/// (or starting) and not marked done, or needing you: a running one asking or with an unread reply even when done,
+/// an exited one that failed, was interrupted or still owes its setup (`s` retries it) unless done.
+pub fn session_is_active(session: &SessionRecord) -> bool {
+    if truthy(session.archived_at.as_ref()) {
+        return false;
+    }
+    let done = truthy(session.done_at.as_ref());
+    if session.status == SessionStatus::Exited {
+        let setup_owed = session
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.state != SetupState::Complete);
+        // How it ended, not what it last showed: a session stopped mid-question keeps that attention.
+        let ended_badly = matches!(session.exit_reason, Some(ExitReason::Failed | ExitReason::Interrupted));
+        !done && (ended_badly || setup_owed)
+    } else {
+        !done || session_needs_attention(session)
+    }
+}
+
+/// TS: sessionFeatures.ts filterSessionList (`task_title`: the task a session works on, so search finds it). Not in
+/// the TS: the active view lists whole trees: every unarchived session of a tree in which some session is active
+/// ([`session_is_active`]), so a tree whose work is over leaves it, and its exited and done sub-sessions are `c`'s
+/// to hide.
 pub fn filter_session_list<'a, S: SessionLike>(
     sessions: &'a [S],
     filter: SessionFilter,
     query: &str,
     task_title: Option<TaskTitleOf<'_>>,
+) -> Vec<&'a S> {
+    filter_session_list_keeping(sessions, filter, query, task_title, None)
+}
+
+/// Not in the TS: [`filter_session_list`], with `keep` (the selected session) listed as if it matched the filter,
+/// when it is archived only in the archived view (search still applies): the row you are on stays until you move off
+/// it.
+pub fn filter_session_list_keeping<'a, S: SessionLike>(
+    sessions: &'a [S],
+    filter: SessionFilter,
+    query: &str,
+    task_title: Option<TaskTitleOf<'_>>,
+    keep: Option<&str>,
 ) -> Vec<&'a S> {
     let lowered = js_to_lower(query);
     let terms = js_split_whitespace(&lowered);
@@ -132,18 +169,45 @@ pub fn filter_session_list<'a, S: SessionLike>(
         by_id.insert(session.id.as_str(), session);
         first_by_id.entry(session.id.as_str()).or_insert(session);
     }
+    // The active view: the trees (by their topmost session) in which some session is active.
+    let root_of = |session: &'a SessionRecord| -> &'a str {
+        let mut root = session;
+        let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
+        while let Some(parent) = root
+            .parent_session_id
+            .as_deref()
+            .and_then(|parent| by_id.get(parent).copied())
+            .filter(|parent| seen.insert(parent.id.as_str()))
+        {
+            root = parent;
+        }
+        root.id.as_str()
+    };
+    let active_trees: HashSet<&str> = if filter == SessionFilter::Active {
+        sessions
+            .iter()
+            .map(SessionLike::session)
+            .filter(|session| session_is_active(session))
+            .map(&root_of)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut ids: HashSet<&str> = HashSet::new();
     for item in sessions {
         let session = item.session();
         let archived = truthy(session.archived_at.as_ref());
-        let matches_state = match filter {
-            SessionFilter::All => true,
-            SessionFilter::Archived => archived,
-            SessionFilter::Active => !archived,
-            SessionFilter::Attention => !archived && session_needs_attention(session),
-            SessionFilter::Running => !archived && session.status != SessionStatus::Exited,
-            SessionFilter::Exited => !archived && session.status == SessionStatus::Exited,
-        };
+        let kept = keep == Some(session.id.as_str())
+            && (filter == SessionFilter::All || archived == (filter == SessionFilter::Archived));
+        let matches_state = kept
+            || match filter {
+                SessionFilter::All => true,
+                SessionFilter::Archived => archived,
+                SessionFilter::Active => !archived && active_trees.contains(root_of(session)),
+                SessionFilter::Attention => !archived && session_needs_attention(session),
+                SessionFilter::Running => !archived && session.status != SessionStatus::Exited,
+                SessionFilter::Exited => !archived && session.status == SessionStatus::Exited,
+            };
         if !matches_state {
             continue;
         }
@@ -590,6 +654,103 @@ pub(crate) mod tests {
         session(
             json!({"id": "root", "title": "Parent", "cwd": "/repo", "program": "claude", "status": "running", "notes": "", "repoRoot": "/repo"}),
         )
+    }
+
+    /// A session `id` under `parent` (`""` for none), as `status`, done or not, with how it ended.
+    fn member(id: &str, parent: &str, status: SessionStatus, done: bool, reason: Option<ExitReason>) -> SessionRecord {
+        SessionRecord {
+            id: id.into(),
+            parent_session_id: (!parent.is_empty()).then(|| parent.into()),
+            status,
+            done_at: done.then(|| "2026-11-27T00:00:00.000Z".into()),
+            exit_reason: reason,
+            ..root()
+        }
+    }
+
+    #[test]
+    fn active_means_live_work_or_something_that_needs_you() {
+        use SessionStatus::{Exited, Running, Starting};
+        let asking = |done| SessionRecord {
+            attention: Some(serde_json::from_value(json!({"state": "needs-input", "event": "e", "at": "t"})).unwrap()),
+            ..member("asking", "", Running, done, None)
+        };
+        let cases = [
+            ("running", member("s", "", Running, false, None), true),
+            ("starting", member("s", "", Starting, false, None), true),
+            ("running, done", member("s", "", Running, true, None), false),
+            ("running, done, asking you", asking(true), true),
+            ("exited", member("s", "", Exited, false, None), false),
+            ("failed", member("s", "", Exited, false, Some(ExitReason::Failed)), true),
+            (
+                "interrupted",
+                member("s", "", Exited, false, Some(ExitReason::Interrupted)),
+                true,
+            ),
+            (
+                "interrupted, done",
+                member("s", "", Exited, true, Some(ExitReason::Interrupted)),
+                false,
+            ),
+            (
+                "stopped mid-question",
+                SessionRecord {
+                    status: Exited,
+                    exit_reason: Some(ExitReason::Stopped),
+                    ..asking(false)
+                },
+                false,
+            ),
+            (
+                "setup failed",
+                SessionRecord {
+                    setup: Some(
+                        serde_json::from_value(json!({"command": "npm i", "state": "failed", "output": ""})).unwrap(),
+                    ),
+                    ..member("s", "", Exited, false, None)
+                },
+                true,
+            ),
+            (
+                "archived",
+                SessionRecord {
+                    archived_at: Some("yesterday".into()),
+                    ..member("s", "", Running, false, None)
+                },
+                false,
+            ),
+        ];
+        for (name, session, active) in cases {
+            assert_eq!(session_is_active(&session), active, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_active_view_lists_whole_trees_with_live_work() {
+        use SessionStatus::{Exited, Running};
+        let sessions = [
+            // Over: an exited parent whose sub-sessions are exited or done.
+            member("over", "", Exited, false, None),
+            member("over-a", "over", Exited, false, None),
+            member("over-b", "over", Running, true, None),
+            // Live below: the exited parent and its exited sibling come with it.
+            member("lead", "", Exited, true, None),
+            member("lead-a", "lead", Exited, false, None),
+            member("lead-b", "lead", Running, false, None),
+            // A done session with nothing under it.
+            member("done", "", Running, true, None),
+            member("live", "", Running, false, None),
+        ];
+        assert_eq!(
+            listed_ids(&sessions, SessionFilter::Active, ""),
+            ["lead", "lead-a", "lead-b", "live"]
+        );
+        // The row you are on stays (with its tree's parents) until you move off it.
+        let kept: Vec<&str> = filter_session_list_keeping(&sessions, SessionFilter::Active, "", None, Some("over-a"))
+            .into_iter()
+            .map(|session| session.id.as_str())
+            .collect();
+        assert_eq!(kept, ["over", "over-a", "lead", "lead-a", "lead-b", "live"]);
     }
 
     fn child() -> SessionRecord {

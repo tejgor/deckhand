@@ -16,7 +16,7 @@ use crate::messages_model::{MESSAGE_MARKER, MessagesBrief, brief_text, held_reas
 use crate::notes::{checklist_counts, fit_first};
 use crate::session_features::{
     SESSION_FILTERS, SessionFilter, SessionFilterCounts, filter_session_list, session_blocked, session_filter_key,
-    session_has_unread_reply,
+    session_has_unread_reply, session_is_active,
 };
 use crate::session_order::{
     SessionLike, count_hidden_session_descendants, count_session_descendants, session_depth, session_has_children,
@@ -327,10 +327,18 @@ fn listed_sessions<'a>(
     all_sessions: &[&'a SessionRecord],
     filter: SessionFilter,
     sectioned: bool,
+    kept: Option<&str>,
 ) -> (Vec<&'a SessionRecord>, HashMap<SessionSection, Vec<&'a SessionRecord>>) {
-    let listed: Vec<&SessionRecord> = filter_session_list(all_sessions, filter, "", None)
+    // Not in the TS: the selected row the filter no longer lists (kept until you move off it) is listed too, so it
+    // keeps its place in the tree.
+    let filtered: HashSet<&str> = filter_session_list(all_sessions, filter, "", None)
         .into_iter()
+        .map(|session| session.id.as_str())
+        .collect();
+    let listed: Vec<&SessionRecord> = all_sessions
+        .iter()
         .copied()
+        .filter(|session| filtered.contains(session.id.as_str()) || kept == Some(session.id.as_str()))
         .collect();
     let sections = if sectioned {
         SessionSection::ALL
@@ -365,7 +373,7 @@ pub fn section_parents<'a>(
     all_sessions: &[&'a SessionRecord],
     filter: SessionFilter,
 ) -> Vec<Option<&'a SessionRecord>> {
-    let (listed, sections) = listed_sessions(all_sessions, filter, true);
+    let (listed, sections) = listed_sessions(all_sessions, filter, true, None);
     rows.iter()
         .map(|session| {
             let section = sections.get(&session_section(session)).unwrap_or(&listed);
@@ -417,7 +425,11 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
     let mut dev_shown: HashSet<String> = HashSet::new();
     // ▾ ▸ and +N count the sub-sessions this view lists (an archived one is gone from the active view); depth and
     // titles still follow every ancestor.
-    let (listed, sections) = listed_sessions(input.all_sessions, input.filter, input.sectioned);
+    let kept = input
+        .selected_id
+        .filter(|selected| input.rows.iter().any(|row| row.id == *selected));
+    let (listed, sections) = listed_sessions(input.all_sessions, input.filter, input.sectioned, kept);
+    let all_listed = listed.clone();
     let stacked = stacked_counts(input.all_sessions.iter().copied());
     let integration = integration_rows(&listed, input.all_sessions, &stacked);
     let mut out = Vec::with_capacity(input.rows.len());
@@ -572,7 +584,14 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
             }
             parts.push(item);
         }
-        let dimmed = !selected && row_dimmed(session, input.filter);
+        // Not in the TS: in the active view, the top of a tree listed for its live sub-sessions, its own work over.
+        let context = input.filter == SessionFilter::Active
+            && !session_is_active(session)
+            && session
+                .parent_session_id
+                .as_deref()
+                .is_none_or(|parent| !all_listed.iter().any(|listed| listed.id == parent));
+        let dimmed = !selected && (row_dimmed(session, input.filter) || context);
         out.push(SidebarRow {
             id: session.id.clone(),
             parts: fit_row(parts, width),

@@ -828,7 +828,8 @@ pub fn toggle_session_view(app: &mut App) {
 pub fn toggle_exited_section(app: &mut App) {
     if !app.browse.session_query.is_empty() || !app.collapses_in_filter() {
         app.set_status(Some(
-            "Searches and filters show every exited session; c folds them in the active and all views".to_owned(),
+            "Searches and filters show every exited session; c folds them in the active, running and all views"
+                .to_owned(),
         ));
         return;
     }
@@ -928,7 +929,8 @@ fn plural(count: usize, noun: &str) -> String {
 pub fn toggle_selected_collapse(app: &mut App) {
     if !app.collapse_applied() {
         app.set_status(Some(
-            "Searches and filters show every sub-session; c collapses them in the active and all views".to_owned(),
+            "Searches and filters show every sub-session; c collapses them in the active, running and all views"
+                .to_owned(),
         ));
         return;
     }
@@ -1454,7 +1456,18 @@ pub fn toggle_selected_done(app: &mut App) {
             } else {
                 format!("No longer done: {title}")
             };
-            offer_cascade(app, &id, CascadeAction::Done(done), said.clone(), Some(said));
+            // Not in the TS: done work leaves the active view; say so while its row stays for you to move off.
+            let sessions = app.sessions();
+            let leaves = app.collapses_in_filter()
+                && !filter_session_list(&sessions, app.browse.session_filter, "", None)
+                    .iter()
+                    .any(|session| session.id == id);
+            let alone = if leaves {
+                format!("{said} · it leaves this view when you move off it (* lists it)")
+            } else {
+                said.clone()
+            };
+            offer_cascade(app, &id, CascadeAction::Done(done), said, Some(alone));
         }
         Err(error) => app.set_error(Some(error.to_string())),
     }));
@@ -2231,13 +2244,15 @@ pub(crate) mod tests {
         handle_browse(&mut app, &text("c"));
         assert_eq!(status(&app), "Collapsed 1 sub-session · c shows them all");
         assert_eq!(listed(&app), ["p"]);
-        // The running filter lists every match; c says so and leaves the collapse as it was.
+        // The running view collapses too; a search lists every match, and c says so and leaves the collapse alone.
         app.browse.session_filter = SessionFilter::Running;
+        assert_eq!(listed(&app), ["p"]);
+        app.browse.session_query = "c".to_owned();
         assert_eq!(listed(&app), ["p", "c"]);
         handle_browse(&mut app, &text("c"));
         assert_eq!(
             status(&app),
-            "Searches and filters show every sub-session; c collapses them in the active and all views"
+            "Searches and filters show every sub-session; c collapses them in the active, running and all views"
         );
         assert!(app.browse.collapsed_session_ids.contains("p"));
     }
@@ -2366,6 +2381,8 @@ pub(crate) mod tests {
             let gone = session("x", "Gone", SessionStatus::Exited);
             let lone = session("l", "Lone", SessionStatus::Running);
             app.data.repo_sessions = vec![parent, child, gone, lone];
+            // The all view, which lists the exited one too.
+            app.browse.session_filter = SessionFilter::All;
             let order = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
             // By default: your own order, the tree as you arranged it.
             assert_eq!(app.browse.session_view, SessionView::Order);
@@ -2406,6 +2423,8 @@ pub(crate) mod tests {
                 session("x", "X", SessionStatus::Exited),
                 session("y", "Y", SessionStatus::Exited),
             ];
+            // The all view, which lists exited sessions (the active view lists live work).
+            app.browse.session_filter = SessionFilter::All;
             let order = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
             app.set_selected_id(Some("y".to_owned()));
             handle_browse(&mut app, &text("c"));
@@ -2495,6 +2514,8 @@ pub(crate) mod tests {
         handle_browse(&mut app, &text("l"));
         assert_eq!(app.mode, Mode::PreviewFocus);
         app.set_mode(Mode::Browse);
+        // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+        crate::app::effects::sync_selection(&mut app);
         app.data.repo_sessions[0].status = SessionStatus::Exited;
         handle_browse(
             &mut app,
@@ -2739,6 +2760,8 @@ pub(crate) mod tests {
             Some("Its worktree was deleted: nothing to merge")
         );
         assert_eq!(app.mode, Mode::Browse);
+        // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+        crate::app::effects::sync_selection(&mut app);
         app.data.repo_sessions[0].status = SessionStatus::Exited;
         handle_browse(&mut app, &text("x"));
         assert_eq!(
@@ -2783,6 +2806,8 @@ pub(crate) mod tests {
             // Running: s does nothing.
             handle_browse(&mut app, &text("s"));
             assert_eq!(app.messages.error, None);
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             handle_browse(&mut app, &text("s"));
             assert_eq!(
@@ -2796,6 +2821,8 @@ pub(crate) mod tests {
     #[test]
     fn enter_opens_the_tab_or_says_why_not() {
         let (mut app, _rx) = with_sessions(1);
+        // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+        crate::app::effects::sync_selection(&mut app);
         app.data.repo_sessions[0].status = SessionStatus::Exited;
         let enter = named(Key {
             return_: true,
@@ -2898,6 +2925,8 @@ pub(crate) mod tests {
                 Some("Archived Session 0 · hidden here, f A shows archived sessions")
             );
             // Backspace on an exited session archives it too.
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             handle_browse(
                 &mut app,
@@ -2920,6 +2949,8 @@ pub(crate) mod tests {
             daemon.ok(&request, json_of(&archived)).await;
             apply(&mut app, &mut rx).await;
             assert_eq!(app.messages.status_message.as_deref(), Some("Unarchived Session 0"));
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             app.data.repo_sessions[0].archived_at = None;
             handle_browse(
@@ -3090,6 +3121,7 @@ pub(crate) mod tests {
         local(async {
             let (mut app, mut rx) = with_sessions(1);
             let mut daemon = Daemon::connect(&mut app);
+            crate::app::effects::sync_selection(&mut app);
             handle_browse(&mut app, &text(" "));
             let request = daemon.next().await;
             assert_eq!(request["type"], "set-session-done");
@@ -3098,7 +3130,11 @@ pub(crate) mod tests {
             done.done_at = Some("2026-01-02T00:00:00.000Z".to_owned());
             daemon.ok(&request, json_of(&done)).await;
             apply(&mut app, &mut rx).await;
-            assert_eq!(app.messages.status_message.as_deref(), Some("Marked done: Session 0"));
+            // Done work leaves the active view; its row stays until you move off it, so space undoes it.
+            assert_eq!(
+                app.messages.status_message.as_deref(),
+                Some("Marked done: Session 0 · it leaves this view when you move off it (* lists it)")
+            );
             assert!(app.data.repo_sessions[0].done_at.is_some());
             handle_browse(&mut app, &text(" "));
             let request = daemon.next().await;
@@ -3175,6 +3211,7 @@ pub(crate) mod tests {
                 session.agent_status = Some(AgentActivityStatus::Active);
             }
             app.data.repo_sessions[2].status = SessionStatus::Exited;
+            app.browse.session_filter = SessionFilter::All;
             app.browse.session_view = SessionView::State;
             app.set_selected_id(Some("s1".to_owned()));
             // s1 is the last working session: the exited s2 below it is in another section.
@@ -3246,6 +3283,8 @@ pub(crate) mod tests {
 
             let mut exited = session("s9", "Fresh", SessionStatus::Exited);
             app.data.repo_sessions = vec![exited.clone()];
+            // The exited view lists it (the active view lists live work).
+            app.browse.session_filter = SessionFilter::Exited;
             app.set_selected_id(Some("s9".to_owned()));
             // S asks first; a second S restarts it fresh.
             handle_browse(&mut app, &text("S"));
@@ -3273,6 +3312,8 @@ pub(crate) mod tests {
         local(async {
             let (mut app, mut rx) = with_sessions(1);
             let mut daemon = Daemon::connect(&mut app);
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             app.data.repo_sessions[0].setup = Some(
                 serde_json::from_value(json!({"command": "npm i", "state": "failed", "output": ""}))

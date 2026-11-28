@@ -2447,6 +2447,8 @@ mod tests {
         let mut record = session("s1", "alpha", SessionStatus::Exited);
         record.notes = Some("Check the diff\n- [ ] first\n- [x] done\n  under done\n- [ ] second\n".to_owned());
         let (mut app, _rx) = app_with(vec![record]);
+        // Exited sessions are listed in the all view.
+        app.browse.session_filter = deckhand_protocol::records::SessionFilter::All;
         with_list(&mut app, "- [ ] Alpha work <!-- dh:t=a s=s1 -->\n");
         request_remove(&mut app);
         assert_eq!(app.mode, Mode::ConfirmRemove);
@@ -3562,6 +3564,8 @@ mod tests {
             let mut record = session("s1", "alpha", SessionStatus::Exited);
             record.notes = Some("- [ ] first\n".to_owned());
             let (mut app, mut rx) = app_with(vec![record]);
+            // Exited sessions are listed in the all view.
+            app.browse.session_filter = deckhand_protocol::records::SessionFilter::All;
             let (client, requests) = fake_daemon(|_| json!({"ok": true}));
             app.connection.client = Some(client);
             app.panes.preview.content = "old".to_owned();
@@ -3599,6 +3603,8 @@ mod tests {
     fn a_refused_removal_shows_the_error() {
         run(async {
             let (mut app, mut rx) = app_with(vec![session("s1", "alpha", SessionStatus::Exited)]);
+            // Exited sessions are listed in the all view.
+            app.browse.session_filter = deckhand_protocol::records::SessionFilter::All;
             let (client, _requests) = fake_daemon(|_| json!({"ok": false, "error": "it is still attached"}));
             app.connection.client = Some(client);
             remove_selected(&mut app, false);

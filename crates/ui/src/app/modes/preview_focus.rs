@@ -563,6 +563,8 @@ pub(crate) mod tests {
             let _daemon = Daemon::connect(&mut app);
             interactive_focus_effect(&mut app);
             assert_eq!(app.mode, Mode::PreviewFocus);
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             interactive_focus_effect(&mut app);
             assert_eq!(app.mode, Mode::Browse);
@@ -751,6 +753,8 @@ pub(crate) mod tests {
             app.preview_focus.scroll_offset = 0;
             app.panes.preview.max_scroll_offset = None;
             // An exited session scrolls the preview instead.
+            // It exits while selected: the list it was in is settled, so its row stays until you move off it.
+            crate::app::effects::sync_selection(&mut app);
             app.data.repo_sessions[0].status = SessionStatus::Exited;
             assert!(!send_agent_wheel(&mut app, WheelDirection::Up, 1));
             scroll_preview(&mut app, WheelDirection::Up, 1);

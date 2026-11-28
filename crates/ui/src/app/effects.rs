@@ -134,6 +134,8 @@ pub struct EffectState {
     pub animating: Option<bool>,
     /// The sessions, visible list and load state the selection was last reconciled with.
     pub selection_sync: Option<(Vec<SessionRecord>, Vec<String>, bool)>,
+    /// Not in the TS: the filter and search the selection effect last ran with.
+    pub selection_scope: Option<(SessionFilter, String)>,
     pub status_message: Option<Option<String>>,
     pub error: Option<Option<String>>,
     pub numeric_selection: Option<String>,
@@ -838,6 +840,9 @@ fn selection_effect(app: &mut App, derived: &Derived) {
     let loaded = app.data.sessions_loaded;
     let visible: Vec<String> = derived.visible.iter().map(|session| session.id.clone()).collect();
     let deps = (derived.sessions.clone(), visible, loaded);
+    // Not in the TS: the filter and search this list was settled with (the row you are on is kept only within them),
+    // also when another filter happens to list the same sessions.
+    app.effects.selection_scope = Some((app.browse.session_filter, app.browse.session_query.clone()));
     if app.effects.selection_sync.as_ref() == Some(&deps) {
         return;
     }
@@ -1551,6 +1556,32 @@ mod tests {
             app.data.repo_sessions.retain(|session| session.id != "d");
             run_effects(&mut app);
             assert_eq!(app.browse.selected_id.as_deref(), Some("b"));
+        });
+    }
+
+    #[test]
+    fn the_row_you_are_on_stays_until_you_move_off_it_also_after_switching_filters() {
+        local(async {
+            let (mut app, _rx) = app(AppProps::default());
+            app.data.repo_sessions = ["a", "b", "c"]
+                .map(|id| session(id, &id.to_uppercase(), SessionStatus::Running))
+                .to_vec();
+            app.data.sessions_loaded = true;
+            app.set_selected_id(Some("b".to_owned()));
+            run_effects(&mut app);
+            // The running view lists the same sessions.
+            app.browse.session_filter = SessionFilter::Running;
+            run_effects(&mut app);
+            // b is stopped: it no longer matches, but stays while you are on it.
+            app.data.repo_sessions[1].status = SessionStatus::Exited;
+            run_effects(&mut app);
+            let listed = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
+            assert_eq!(listed(&app), ["a", "b", "c"]);
+            assert_eq!(app.browse.selected_id.as_deref(), Some("b"));
+            // Moving off it lets it go.
+            app.set_selected_id(Some("c".to_owned()));
+            run_effects(&mut app);
+            assert_eq!(listed(&app), ["a", "c"]);
         });
     }
 
