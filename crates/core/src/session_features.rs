@@ -20,21 +20,23 @@ use deckhand_protocol::data::{AttentionState, ExitReason, SessionRecord, Session
 pub use deckhand_protocol::records::SessionFilter;
 
 /// TS: sessionFeatures.ts SESSION_FILTERS (the filter menu's order).
-pub const SESSION_FILTERS: [SessionFilter; 6] = [
+pub const SESSION_FILTERS: [SessionFilter; 7] = [
     SessionFilter::Active,
     SessionFilter::Working,
     SessionFilter::Attention,
     SessionFilter::Exited,
+    SessionFilter::Done,
     SessionFilter::Archived,
     SessionFilter::All,
 ];
 
 /// TS: sessionFeatures.ts SESSION_FILTER_KEYS.
-pub const SESSION_FILTER_KEYS: [(SessionFilter, &str); 6] = [
+pub const SESSION_FILTER_KEYS: [(SessionFilter, &str); 7] = [
     (SessionFilter::Active, "a"),
     (SessionFilter::Working, "w"),
     (SessionFilter::Attention, "!"),
     (SessionFilter::Exited, "e"),
+    (SessionFilter::Done, "d"),
     (SessionFilter::Archived, "A"),
     (SessionFilter::All, "*"),
 ];
@@ -46,6 +48,7 @@ pub fn session_filter_key(filter: SessionFilter) -> &'static str {
         SessionFilter::Working => "w",
         SessionFilter::Attention => "!",
         SessionFilter::Exited => "e",
+        SessionFilter::Done => "d",
         SessionFilter::Archived => "A",
         SessionFilter::All => "*",
     }
@@ -129,15 +132,20 @@ pub fn reply_was_read(session: &SessionRecord) -> bool {
 /// TS: sessionFeatures.ts filterSessionList `taskTitle`: the title of the line a session is on, if any.
 pub type TaskTitleOf<'a> = &'a dyn Fn(&SessionRecord) -> Option<String>;
 
-/// Not in the TS: whether `session` is live work, what the active view lists: not archived, and either still running
-/// (or starting), done or not, or exited needing you: it failed, was interrupted or still owes its setup (`s` retries
-/// it), and is not marked done. Done counts only once a session has exited.
+/// Not in the TS: whether `session` is finished work: exited, and marked done or in a merged worktree. Running, it is
+/// not finished, done or not; exited and neither, it can still be picked up again (`s`).
+pub fn session_finished(session: &SessionRecord) -> bool {
+    let merged = session
+        .worktree
+        .as_ref()
+        .is_some_and(|worktree| truthy(worktree.merged_at.as_ref()));
+    session.status == SessionStatus::Exited && (truthy(session.done_at.as_ref()) || merged)
+}
+
+/// Not in the TS: whether `session` is open work, what the active view lists: not archived and not finished
+/// ([`session_finished`]).
 pub fn session_is_active(session: &SessionRecord) -> bool {
-    if truthy(session.archived_at.as_ref()) {
-        return false;
-    }
-    // Exited: only one that needs you (how it ended, unless done); running: done or not.
-    session.status != SessionStatus::Exited || session_blocked(session)
+    !truthy(session.archived_at.as_ref()) && !session_finished(session)
 }
 
 /// TS: sessionFeatures.ts filterSessionList (`task_title`: the task a session works on, so search finds it). Not in
@@ -214,6 +222,7 @@ pub fn filter_session_list_keeping<'a, S: SessionLike>(
                 // Not in the TS: the agent's turn, or background work after it (the state view's Working).
                 SessionFilter::Working => !archived && session_section(session) == SessionSection::Working,
                 SessionFilter::Exited => !archived && session.status == SessionStatus::Exited,
+                SessionFilter::Done => !archived && session_finished(session),
             };
         if !matches_state {
             continue;
@@ -276,6 +285,9 @@ pub struct SessionFilterCounts {
     pub working: usize,
     pub attention: usize,
     pub exited: usize,
+    /// Not in the TS: the done view's count (absent from older records: 0).
+    #[serde(default)]
+    pub done: usize,
     pub archived: usize,
     pub all: usize,
 }
@@ -288,6 +300,7 @@ impl SessionFilterCounts {
             SessionFilter::Working => self.working,
             SessionFilter::Attention => self.attention,
             SessionFilter::Exited => self.exited,
+            SessionFilter::Done => self.done,
             SessionFilter::Archived => self.archived,
             SessionFilter::All => self.all,
         }
@@ -307,6 +320,7 @@ pub fn session_filter_counts<S: SessionLike>(
         working: count(SessionFilter::Working),
         attention: count(SessionFilter::Attention),
         exited: count(SessionFilter::Exited),
+        done: count(SessionFilter::Done),
         archived: count(SessionFilter::Archived),
         all: count(SessionFilter::All),
     }
@@ -678,48 +692,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn active_means_live_work_or_something_that_needs_you() {
+    fn active_means_open_work_until_it_has_exited_done_or_merged() {
         use SessionStatus::{Exited, Running, Starting};
-        let asking = |done| SessionRecord {
-            attention: Some(serde_json::from_value(json!({"state": "needs-input", "event": "e", "at": "t"})).unwrap()),
-            ..member("asking", "", Running, done, None)
+        let merged = |status| SessionRecord {
+            worktree: Some(serde_json::from_value(json!({"mode": "managed", "mergedAt": "2026-11-27"})).unwrap()),
+            ..member("s", "", status, false, None)
         };
         let cases = [
             ("running", member("s", "", Running, false, None), true),
             ("starting", member("s", "", Starting, false, None), true),
+            // Done counts once it has exited.
             ("running, done", member("s", "", Running, true, None), true),
-            ("exited, done", member("s", "", Exited, true, None), false),
-            ("running, done, asking you", asking(true), true),
-            ("exited", member("s", "", Exited, false, None), false),
-            ("failed", member("s", "", Exited, false, Some(ExitReason::Failed)), true),
+            ("running, merged", merged(Running), true),
+            // Exited, it can be picked up again until it is done or merged, however it ended.
+            ("exited", member("s", "", Exited, false, None), true),
             (
-                "interrupted",
-                member("s", "", Exited, false, Some(ExitReason::Interrupted)),
+                "stopped",
+                member("s", "", Exited, false, Some(ExitReason::Stopped)),
                 true,
             ),
+            ("failed", member("s", "", Exited, false, Some(ExitReason::Failed)), true),
+            ("exited, done", member("s", "", Exited, true, None), false),
+            ("exited, merged", merged(Exited), false),
             (
                 "interrupted, done",
                 member("s", "", Exited, true, Some(ExitReason::Interrupted)),
                 false,
-            ),
-            (
-                "stopped mid-question",
-                SessionRecord {
-                    status: Exited,
-                    exit_reason: Some(ExitReason::Stopped),
-                    ..asking(false)
-                },
-                false,
-            ),
-            (
-                "setup failed",
-                SessionRecord {
-                    setup: Some(
-                        serde_json::from_value(json!({"command": "npm i", "state": "failed", "output": ""})).unwrap(),
-                    ),
-                    ..member("s", "", Exited, false, None)
-                },
-                true,
             ),
             (
                 "archived",
@@ -732,35 +730,41 @@ pub(crate) mod tests {
         ];
         for (name, session, active) in cases {
             assert_eq!(session_is_active(&session), active, "{name}");
+            let finished = !active && session.archived_at.is_none();
+            assert_eq!(session_finished(&session), finished, "{name}");
         }
     }
 
     #[test]
-    fn the_active_view_lists_whole_trees_with_live_work() {
+    fn the_active_view_lists_whole_trees_with_open_work() {
         use SessionStatus::{Exited, Running};
         let sessions = [
-            // Over: an exited parent whose sub-sessions have exited, one of them done.
-            member("over", "", Exited, false, None),
-            member("over-a", "over", Exited, false, None),
-            member("over-b", "over", Exited, true, None),
-            // Live below: the exited parent and its exited sibling come with it.
+            // Finished: everything in it exited and done.
+            member("over", "", Exited, true, None),
+            member("over-a", "over", Exited, true, None),
+            // Open below: the finished parent and its finished sibling come with it.
             member("lead", "", Exited, true, None),
-            member("lead-a", "lead", Exited, false, None),
-            member("lead-b", "lead", Running, false, None),
-            // Done but still running: it stays until it exits.
+            member("lead-a", "lead", Exited, true, None),
+            member("lead-b", "lead", Exited, false, None),
+            // Done but still running, and exited but not done: both open.
             member("done", "", Running, true, None),
-            member("live", "", Running, false, None),
+            member("idle", "", Exited, false, None),
         ];
         assert_eq!(
             listed_ids(&sessions, SessionFilter::Active, ""),
-            ["lead", "lead-a", "lead-b", "done", "live"]
+            ["lead", "lead-a", "lead-b", "done", "idle"]
+        );
+        // The done view lists the finished ones (and parents for context).
+        assert_eq!(
+            listed_ids(&sessions, SessionFilter::Done, ""),
+            ["over", "over-a", "lead", "lead-a"]
         );
         // The row you are on stays (with its tree's parents) until you move off it.
         let kept: Vec<&str> = filter_session_list_keeping(&sessions, SessionFilter::Active, "", None, Some("over-a"))
             .into_iter()
             .map(|session| session.id.as_str())
             .collect();
-        assert_eq!(kept, ["over", "over-a", "lead", "lead-a", "lead-b", "done", "live"]);
+        assert_eq!(kept, ["over", "over-a", "lead", "lead-a", "lead-b", "done", "idle"]);
     }
 
     fn child() -> SessionRecord {
@@ -895,6 +899,7 @@ pub(crate) mod tests {
                 working: 1,
                 attention: 1,
                 exited: 1,
+                done: 0,
                 archived: 1,
                 all: 3
             }
@@ -906,6 +911,7 @@ pub(crate) mod tests {
                 working: 0,
                 attention: 0,
                 exited: 0,
+                done: 0,
                 archived: 1,
                 all: 2
             }

@@ -1449,7 +1449,7 @@ pub fn toggle_selected_done(app: &mut App) {
                     .iter()
                     .any(|session| session.id == id);
             let alone = if leaves {
-                format!("{said} · it leaves this view when you move off it (* lists it)")
+                format!("{said} · it leaves this view when you move off it (f d lists it)")
             } else {
                 said.clone()
             };
@@ -2403,7 +2403,7 @@ pub(crate) mod tests {
                 session("x", "X", SessionStatus::Exited),
                 session("y", "Y", SessionStatus::Exited),
             ];
-            // The all view, which lists exited sessions (the active view lists live work).
+            // The all view, which lists exited sessions.
             app.browse.session_filter = SessionFilter::All;
             let order = |app: &App| -> Vec<String> { app.visible_sessions().into_iter().map(|s| s.id).collect() };
             app.set_selected_id(Some("y".to_owned()));
@@ -3156,7 +3156,7 @@ pub(crate) mod tests {
             // Exited and done: its work is over, but the row stays until you move off it.
             assert_eq!(
                 app.messages.status_message.as_deref(),
-                Some("Marked done: Session 0 · it leaves this view when you move off it (* lists it)")
+                Some("Marked done: Session 0 · it leaves this view when you move off it (f d lists it)")
             );
             assert_eq!(ids(&app), ["s0"]);
         });
@@ -3327,7 +3327,7 @@ pub(crate) mod tests {
 
             let mut exited = session("s9", "Fresh", SessionStatus::Exited);
             app.data.repo_sessions = vec![exited.clone()];
-            // The exited view lists it (the active view lists live work).
+            // The exited view lists it.
             app.browse.session_filter = SessionFilter::Exited;
             app.set_selected_id(Some("s9".to_owned()));
             // S asks first; a second S restarts it fresh.

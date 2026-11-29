@@ -17,6 +17,7 @@ pub static KEYMAP: Keymap = &[
             KeySpec::Char("w"),
             KeySpec::Char("!"),
             KeySpec::Char("e"),
+            KeySpec::Char("d"),
             KeySpec::Char("A"),
             KeySpec::Char("*"),
         ],
@@ -150,6 +151,7 @@ mod tests {
             SessionFilter::Working,
             SessionFilter::Attention,
             SessionFilter::Exited,
+            SessionFilter::Done,
             SessionFilter::Archived,
             SessionFilter::All,
             SessionFilter::All,
@@ -200,6 +202,7 @@ mod tests {
             ("w", SessionFilter::Working),
             ("!", SessionFilter::Attention),
             ("e", SessionFilter::Exited),
+            ("d", SessionFilter::Done),
             ("*", SessionFilter::All),
         ] {
             open(&mut app);

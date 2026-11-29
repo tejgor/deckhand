@@ -14,7 +14,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `0` | Select session 10 (while 10 or fewer are visible) |
 | a number | With more than 10 visible, type it: `enter` or a short pause selects, `esc` clears |
 | `/` | Search titles, notes, tasks, agent, branch and path. While typing, `↑`/`↓`, `ctrl+n`/`ctrl+p` or `ctrl+j`/`ctrl+k` move the selection, `enter` keeps the search and `esc` clears it |
-| `f` | Open the filter menu: `a` active (live work), `w` working, `!` attention, `e` exited, `A` archived, `*` all |
+| `f` | Open the filter menu: `a` active (open work), `w` working, `!` attention, `e` exited, `d` done (finished, not archived yet), `A` archived, `*` all |
 | `f` `f` | Go back to the active filter |
 | `!`, `;` | Select the next session that needs you, switching to the attention filter |
 | `ctrl+d` / `ctrl+u` | Half a list down / up (`pgdn` / `pgup` too). In every list and scroll area, not in text fields |

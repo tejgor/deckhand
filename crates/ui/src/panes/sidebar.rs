@@ -527,7 +527,7 @@ pub fn sidebar_layout(props: &SidebarProps<'_>, width: usize, height: usize) -> 
         header.label.clone(),
         TextStyle::fg(if header.highlighted { THEME.active } else { THEME.muted }),
     )];
-    // Not in the TS: the active view lists live work; say how many finished sessions it leaves out, and where they
+    // Not in the TS: the active view lists open work; say how many finished sessions it leaves out, and where they
     // are, when that fits.
     let finished = finished_count(props.filter, props.query, all_sessions);
     let counts_width: usize = [&header.attention, &header.unread]
@@ -535,7 +535,7 @@ pub fn sidebar_layout(props: &SidebarProps<'_>, width: usize, height: usize) -> 
         .filter(|count| !count.is_empty())
         .map(|count| js_len(count) + 3)
         .sum();
-    let hint = format!(" · +{finished} finished · f e");
+    let hint = format!(" · +{finished} done · f d");
     if finished > 0 && js_len(&header.title) + js_len(&header.label) + js_len(&hint) + counts_width < content_width {
         header_right.push(Seg::new(hint, TextStyle::fg(THEME.muted)));
     }
@@ -682,8 +682,8 @@ pub fn render_sidebar(props: &SidebarProps<'_>, buf: &mut Buffer, area: Rect) {
     column.draw(buf, inner);
 }
 
-/// Not in the TS: how many unarchived sessions the active view leaves out (their work is over), without a search;
-/// 0 in other views.
+/// Not in the TS: how many unarchived sessions the active view leaves out (finished: exited and done or merged), without
+/// a search; 0 in other views.
 fn finished_count(filter: SessionFilter, query: &str, all_sessions: &[&SessionRecord]) -> usize {
     if filter != SessionFilter::Active || !query.trim().is_empty() {
         return 0;
@@ -1392,17 +1392,18 @@ mod tests {
         list[2].status = deckhand_protocol::data::SessionStatus::Exited;
         list[2].done_at = Some("2026-11-27T00:00:00.000Z".to_owned());
         let all = refs(&list);
-        let shown = refs(&list[..1]);
+        // The exited one not marked done is still open work: listed.
+        let shown = refs(&list[..2]);
         let mut active = props(&shown, "s0", SessionFilter::Active);
         active.all_sessions = &all;
         let header = render(&active, 50, 8)[1].clone();
-        assert!(header.contains("1 · +2 finished · f e"), "{header}");
+        assert!(header.contains("2 · +1 done · f d"), "{header}");
         // Too narrow for it: the count alone.
-        assert!(!render(&active, 24, 8)[1].contains("finished"));
+        assert!(!render(&active, 24, 8)[1].contains("done"));
         // Other views and searches list what they find: no hint.
         let mut all_view = props(&all, "s0", SessionFilter::All);
         all_view.all_sessions = &all;
-        assert!(!render(&all_view, 50, 8)[1].contains("finished"));
+        assert!(!render(&all_view, 50, 8)[1].contains("done"));
     }
 
     #[test]
@@ -1414,6 +1415,7 @@ mod tests {
             working: 3,
             attention: 0,
             exited: 0,
+            done: 0,
             archived: 0,
             all: 12,
         };
@@ -1424,24 +1426,25 @@ mod tests {
         });
         let lines = render(&props, 34, 24);
         assert_eq!(
-            lines[2..9],
+            lines[2..10],
             [
                 "│  a  active                   3 │",
                 "│› w  working                  3 │",
                 "│  !  attention                0 │",
                 "│  e  exited                   0 │",
+                "│  d  done                     0 │",
                 "│  A  archived                 0 │",
                 "│  *  all                     12 │",
                 "│ ────────────────────────────── │",
             ]
         );
-        assert!(lines[9].contains("1 ● session number 0"), "{}", lines[9]);
+        assert!(lines[10].contains("1 ● session number 0"), "{}", lines[10]);
         // Narrow: the label is cut before the count.
         let narrow: Vec<String> = filter_menu_lines(SessionFilter::Active, &counts, 9)
             .iter()
             .map(|line| format!("{} {}  {}{}", line.cursor, line.key, line.label, line.count))
             .collect();
-        assert_eq!(narrow[4..], ["  A  a… 0", "  *  a 12"]);
+        assert_eq!(narrow[5..], ["  A  a… 0", "  *  a 12"]);
     }
 
     #[test]

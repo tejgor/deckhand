@@ -192,7 +192,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "f",
-                text: "Filter menu: a active · w working · ! attention · e exited · A archived · * all; f f back to active (the sidebar header names any other)",
+                text: "Filter menu: a active · w working · ! attention · e exited · d done · A archived · * all; f f back to active (the sidebar header names any other)",
             },
             HelpLine::Key {
                 keys: "!  ;",

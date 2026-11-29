@@ -6,13 +6,13 @@ deckhand                                                                        
 │  w  working                       0 │ │ Select a session from the sidebar                                                      │
 │  !  attention                     0 │ │ No sessions yet. Press n to create one.                                                │
 │  e  exited                        0 │ │                                                                                        │
+│  d  done                          0 │ │                                                                                        │
 │  A  archived                      0 │ │                                                                                        │
 │  *  all                           0 │ │                                                                                        │
 │ ─────────────────────────────────── │ │                                                                                        │
 │                                     │ │                                                                                        │
 │ No sessions yet.                    │ │                                                                                        │
 │ Press n to create.                  │ │                                                                                        │
-│                                     │ │                                                                                        │
 │                                     │ │                                                                                        │
 │                                     │ │                                                                                        │
 │                                     │ │                                                                                        │

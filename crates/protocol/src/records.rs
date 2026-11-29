@@ -192,6 +192,8 @@ string_union!(
         Working = "working",
         Attention = "attention",
         Exited = "exited",
+        /// Not in the TS: finished work, exited and marked done or merged (what the active view leaves out).
+        Done = "done",
         Archived = "archived",
         All = "all",
     }

@@ -1234,13 +1234,15 @@ impl App {
                 .iter()
                 .any(|session| session.id == session_id)
         };
-        // Not in the TS: the active view lists live work only, so an exited or done session is shown in all.
+        // Not in the TS: the active view lists open work only, so a finished session is shown in the done view.
         let filter = if truthy(target.archived_at.as_ref()) {
             SessionFilter::All
         } else if lists(current) {
             current
         } else if lists(SessionFilter::Active) {
             SessionFilter::Active
+        } else if lists(SessionFilter::Done) {
+            SessionFilter::Done
         } else {
             SessionFilter::All
         };

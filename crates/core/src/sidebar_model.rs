@@ -2212,12 +2212,12 @@ mod tests {
 
     #[test]
     fn a_search_from_the_active_view_shows_finished_trees_as_trees() {
-        let lead = sess("lead", json!({"title": "lead", "status": "exited"}));
+        let lead = sess("lead", json!({"title": "lead", "status": "exited", "doneAt": ago(1)}));
         let live = sess("live", json!({"parentSessionId": "lead", "subSessionKind": "clean"}));
-        let over = sess("over", json!({"title": "over", "status": "exited"}));
+        let over = sess("over", json!({"title": "over", "status": "exited", "doneAt": ago(1)}));
         let over_child = sess(
             "over-child",
-            json!({"parentSessionId": "over", "subSessionKind": "clean", "status": "exited"}),
+            json!({"parentSessionId": "over", "subSessionKind": "clean", "status": "exited", "doneAt": ago(1)}),
         );
         let all = [&lead, &live, &over, &over_child];
         // A search found the finished tree; the live one is listed too.
