@@ -11,7 +11,7 @@
 ⟦magenta⟧│   ⟦⟧Agent signals      ⟦cyan bold⟧● ⟦gray italic⟧on (built-in)                                         ⟦magenta⟧│
 ⟦magenta⟧│   ⟦⟧Notifications      ⟦cyan bold⟧● ⟦gray italic⟧off (built-in)                                        ⟦magenta⟧│
 ⟦magenta⟧│ ⟦cyan bold⟧❯ ⟦bold⟧Scroll speed       ⟦cyan bold inverse⟧●⟦inverse⟧ ⟦cyan bold inverse⟧2⟦inverse⟧                        ⟦⟧                             ⟦magenta⟧│
-⟦magenta⟧│   ⟦gray⟧↓ 2 more                                                                   ⟦magenta⟧│
+⟦magenta⟧│   ⟦gray⟧↓ 3 more                                                                   ⟦magenta⟧│
 ⟦magenta⟧│ ╭──────────────────────────────────────────────────────────────────────────╮ │
 ⟦magenta⟧│ │ ⟦magenta bold⟧Scroll speed · Global                                                    ⟦magenta⟧│ │
 ⟦magenta⟧│ │   ⟦⟧○ 0.5      every other wheel event: slower                             ⟦magenta⟧│ │

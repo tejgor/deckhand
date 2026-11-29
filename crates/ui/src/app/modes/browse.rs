@@ -826,8 +826,7 @@ pub fn toggle_session_view(app: &mut App) {
 pub fn toggle_exited_section(app: &mut App) {
     if !app.browse.session_query.is_empty() || !app.collapses_in_filter() {
         app.set_status(Some(
-            "Searches and filters show every exited session; c folds them in the active, running and all views"
-                .to_owned(),
+            "Searches and filters show every exited session; c folds them in the active and all views".to_owned(),
         ));
         return;
     }
@@ -927,8 +926,7 @@ fn plural(count: usize, noun: &str) -> String {
 pub fn toggle_selected_collapse(app: &mut App) {
     if !app.collapse_applied() {
         app.set_status(Some(
-            "Searches and filters show every sub-session; c collapses them in the active, running and all views"
-                .to_owned(),
+            "Searches and filters show every sub-session; c collapses them in the active and all views".to_owned(),
         ));
         return;
     }
@@ -2225,15 +2223,16 @@ pub(crate) mod tests {
         handle_browse(&mut app, &text("c"));
         assert_eq!(status(&app), "Collapsed 1 sub-session · c shows them all");
         assert_eq!(listed(&app), ["p"]);
-        // The running view collapses too; a search lists every match, and c says so and leaves the collapse alone.
-        app.browse.session_filter = SessionFilter::Running;
-        assert_eq!(listed(&app), ["p"]);
-        app.browse.session_query = "c".to_owned();
+        // The working view lists what it finds, every match: c says so and leaves the collapse alone.
+        for session in &mut app.data.repo_sessions {
+            session.agent_status = Some(AgentActivityStatus::Active);
+        }
+        app.browse.session_filter = SessionFilter::Working;
         assert_eq!(listed(&app), ["p", "c"]);
         handle_browse(&mut app, &text("c"));
         assert_eq!(
             status(&app),
-            "Searches and filters show every sub-session; c collapses them in the active, running and all views"
+            "Searches and filters show every sub-session; c collapses them in the active and all views"
         );
         assert!(app.browse.collapsed_session_ids.contains("p"));
     }

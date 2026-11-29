@@ -14,14 +14,14 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `0` | Select session 10 (while 10 or fewer are visible) |
 | a number | With more than 10 visible, type it: `enter` or a short pause selects, `esc` clears |
 | `/` | Search titles, notes, tasks, agent, branch and path. While typing, `↑`/`↓`, `ctrl+n`/`ctrl+p` or `ctrl+j`/`ctrl+k` move the selection, `enter` keeps the search and `esc` clears it |
-| `f` | Open the filter menu: `a` active, `r` running, `!` attention, `e` exited, `A` archived, `*` all |
+| `f` | Open the filter menu: `a` active (live work), `w` working, `!` attention, `e` exited, `A` archived, `*` all |
 | `f` `f` | Go back to the active filter |
 | `!`, `;` | Select the next session that needs you, switching to the attention filter |
 | `ctrl+d` / `ctrl+u` | Half a list down / up (`pgdn` / `pgup` too). In every list and scroll area, not in text fields |
 | `V` | Switch the list between your own order (the default) and [sections by state](features.md#organizing-and-inspecting-sessions) (needs you, unread, working, idle, exited) |
 | `J` | Move the selected session down past the sibling below it (in the state view, within its section; Needs you, Unread and Idle are ordered by time instead) |
 | `K` | Move the selected session up past the sibling above it (in the state view, within its section; Needs you, Unread and Idle are ordered by time instead) |
-| `c` | In your own order: step through its sub-sessions: hide the exited ones, hide the done ones too, collapse, expand (a step that would change nothing, or hide them all, is skipped). What is hidden follows each sub-session as it is now; the selected one stays until you move off it. On a sub-session, `c` acts on its parent. In sections by state: fold or unfold the **Exited** section (`▸` / `▾`); the selected session stays until you move off it. In the active, running and all (`*`) views; searches and the other filters show every match |
+| `c` | In your own order: step through its sub-sessions: hide the exited ones, hide the done ones too, collapse, expand (a step that would change nothing, or hide them all, is skipped). What is hidden follows each sub-session as it is now; the selected one stays until you move off it. On a sub-session, `c` acts on its parent. In sections by state: fold or unfold the **Exited** section (`▸` / `▾`); the selected session stays until you move off it. In the active and all (`*`) views; searches and the other filters show every match |
 | `<` | Narrow the sidebar: 2% less of the terminal, saved as your width for every repository ([sidebar width](features.md#organizing-and-inspecting-sessions)) |
 | `>` | Widen the sidebar: 2% more of the terminal, saved |
 | `=` | Fit the sidebar to the sessions again (forgets your width) |

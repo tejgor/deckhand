@@ -1576,8 +1576,11 @@ mod tests {
             app.data.sessions_loaded = true;
             app.set_selected_id(Some("b".to_owned()));
             run_effects(&mut app);
-            // The running view lists the same sessions.
-            app.browse.session_filter = SessionFilter::Running;
+            // The working view lists the same sessions.
+            for session in &mut app.data.repo_sessions {
+                session.agent_status = Some(deckhand_protocol::data::AgentActivityStatus::Active);
+            }
+            app.browse.session_filter = SessionFilter::Working;
             run_effects(&mut app);
             // b is stopped: it no longer matches, but stays while you are on it.
             app.data.repo_sessions[1].status = SessionStatus::Exited;

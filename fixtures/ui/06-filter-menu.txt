@@ -3,7 +3,7 @@ deckhand                                                                        
 ╭─────────────────────────────────────╮ ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ Sessions                          0 │ │ ◈ p:Preview  ⌁ t:Terminal  ⑂ g:Git  ▹ d:Dev  ✎ a:Notes                                 │
 │› a  active                        0 │ │                                                                                        │
-│  r  running                       0 │ │ Select a session from the sidebar                                                      │
+│  w  working                       0 │ │ Select a session from the sidebar                                                      │
 │  !  attention                     0 │ │ No sessions yet. Press n to create one.                                                │
 │  e  exited                        0 │ │                                                                                        │
 │  A  archived                      0 │ │                                                                                        │

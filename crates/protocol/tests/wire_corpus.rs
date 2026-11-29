@@ -265,9 +265,14 @@ fn ui_state_json_round_trips_and_normalizes_like_ts() {
     assert_eq!(records::to_ts_file_text(&file).unwrap(), text);
     for (repo, entry) in &file {
         let state: UiState = serde_json::from_value(entry.clone()).unwrap_or_else(|error| panic!("{repo}: {error}"));
+        // Not in the TS: the running view an older Deckhand saved is read, and written back, as the working view.
+        let mut expected = entry.clone();
+        if expected.get("sessionFilter") == Some(&Value::from("running")) {
+            expected["sessionFilter"] = Value::from("working");
+        }
         assert_eq!(
             serde_json::to_string(&state).unwrap(),
-            serde_json::to_string(entry).unwrap(),
+            serde_json::to_string(&expected).unwrap(),
             "{repo}"
         );
     }

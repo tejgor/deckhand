@@ -2279,7 +2279,40 @@ impl Daemon {
         let mut session = self.require_session(&request.session_id)?;
         assign(&mut session, "archivedAt");
         session.archived_at = request.archived.then(now_iso);
+        // Not in the TS: unarchiving touches it, so auto-archive (`auto_archive`) waits its days again.
+        if !request.archived {
+            assign(&mut session, "updatedAt");
+            session.updated_at = now_iso();
+        }
         self.save_session(session).await
+    }
+
+    /// Not in the TS: archives the sessions `auto_archive_days` makes due (exited, marked done or merged, untouched
+    /// that long; see `deckhand_core::auto_archive`), as `A` would, and logs each. Runs at start and with merge
+    /// detection.
+    pub async fn auto_archive(&self) {
+        // An unreadable config.json skips the round: it may say off.
+        let Ok(config) = deckhand_sys::storage::load_app_config().await else {
+            return;
+        };
+        let days = deckhand_core::auto_archive::auto_archive_days(config.auto_archive_days.map(|days| days.0));
+        let sessions: Vec<SessionRecord> = self.all_sessions().into_iter().map(Ordered::into_inner).collect();
+        for id in deckhand_core::auto_archive::due_for_archive(&sessions, days, date::now_ms()) {
+            let Ok(mut session) = self.require_session(&id) else {
+                continue;
+            };
+            assign(&mut session, "archivedAt");
+            session.archived_at = Some(now_iso());
+            match self.save_session(session).await {
+                Ok(_) => {
+                    self.log(&format!(
+                        "auto-archived {id} (done or merged, untouched for {days} days)"
+                    ))
+                    .await
+                }
+                Err(error) => self.log(&format!("auto-archive of {id} failed: {error}")).await,
+            }
+        }
     }
 
     /// TS: handleRequest `export-handoff`: exports and records `handoffPath`; answers the path.
@@ -3424,6 +3457,53 @@ mod tests {
             let untouched = daemon.require_session("missing").unwrap();
             assert_eq!(untouched.status, SessionStatus::Exited);
             assert_eq!(untouched.launch_id.as_deref(), Some("l1"));
+        });
+    }
+
+    #[test]
+    fn sessions_done_a_week_ago_are_archived_by_themselves() {
+        local(async {
+            let dir = tempfile::tempdir().unwrap();
+            let _home = Home::set(dir.path());
+            let daemon = daemon(dir.path());
+            let old = "2026-01-01T00:00:00.000Z";
+            put(
+                &daemon,
+                record(json!({"id": "done", "status": "exited", "updatedAt": old, "doneAt": old})),
+            );
+            put(
+                &daemon,
+                record(json!({"id": "exited", "status": "exited", "updatedAt": old})),
+            );
+            put(
+                &daemon,
+                record(json!({"id": "running", "status": "running", "updatedAt": old, "doneAt": old})),
+            );
+            // In a merged worktree, as M or merge detection marks it.
+            let worktree: Ordered<WorktreeRecord> = serde_json::from_value(json!({
+                "id": "w1", "path": "/wt", "createdAt": old, "mergedAt": old
+            }))
+            .unwrap();
+            daemon.worktrees.borrow_mut().records.insert("w1".into(), worktree);
+            // Held as the daemon holds it, its worktree's marker projected onto it.
+            daemon.set_session(record(json!({"id": "merged", "status": "exited", "updatedAt": old,
+                "worktree": {"mode": "managed", "path": "/wt", "id": "w1"}})));
+            // No auto_archive_days in config.json: a week.
+            daemon.auto_archive().await;
+            let archived = |id: &str| daemon.require_session(id).unwrap().archived_at.is_some();
+            assert!(archived("done") && archived("merged"));
+            assert!(!archived("exited") && !archived("running"));
+            // A brings one back for good: unarchiving touches it, so the next round leaves it.
+            daemon
+                .handle_archive_session(&ArchiveSession {
+                    request_id: "r".into(),
+                    session_id: "done".into(),
+                    archived: false,
+                })
+                .await
+                .unwrap();
+            daemon.auto_archive().await;
+            assert!(!archived("done"));
         });
     }
 

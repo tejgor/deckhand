@@ -139,6 +139,8 @@ fn settings_grid_global_and_repo_columns() {
     ui.press("\x1b[C");
     ui.screen("This repo · ");
     ui.press("\x1b[F");
+    ui.screen("❯ Auto-archive");
+    ui.press("k");
     ui.screen("❯ Update check");
     ui.press("k");
     ui.screen("❯ Scroll speed");
@@ -185,9 +187,22 @@ fn settings_grid_global_and_repo_columns() {
     // Agents: global-only config.json settings. The repo cell is empty and the cursor selects Global on these rows
     // (from the This repo column too); Scroll speed (not in the TS) saves scroll_speed as a number; Agent signals, not
     // set (on for Claude), saves agent_hooks and hints that Codex (its home exists here) has no Deckhand hooks yet.
-    // Leaving the row returns to This repo. Update check (not in the TS), last and global only too, saves
-    // update_check.
+    // Leaving the row returns to This repo. Auto-archive (not in the TS), last and global only too, saves
+    // auto_archive_days as a number of days (0: off); Update check above it saves update_check.
     ui.press("\x1b[F");
+    ui.screen("❯ Auto-archive");
+    ui.screen("7 days (built-in)");
+    ui.press("\r");
+    ui.screen("Auto-archive · Global");
+    ui.screen("❯ ○ 7 days");
+    ui.press("k");
+    ui.screen("❯ ○ 3 days");
+    ui.press("k");
+    ui.screen("❯ ○ off");
+    ui.press("\r");
+    ui.screen("Auto-archive off (global)");
+    assert_eq!(read_json(&config)["auto_archive_days"], json!(0));
+    ui.press("k");
     ui.screen("❯ Update check");
     ui.press("\r");
     ui.screen("Update check · Global");

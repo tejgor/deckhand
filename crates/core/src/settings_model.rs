@@ -53,6 +53,9 @@ pub enum SettingId {
     /// Not in the TS: `update_check` (whether the daemon looks for a new Deckhand release).
     #[serde(rename = "updateCheck")]
     UpdateCheck,
+    /// Not in the TS: `auto_archive_days` (after how long done or merged sessions are archived by themselves).
+    #[serde(rename = "autoArchive")]
+    AutoArchive,
 }
 
 impl SettingId {
@@ -72,6 +75,7 @@ impl SettingId {
             SettingId::Notifications => "notifications",
             SettingId::ScrollSpeed => "scrollSpeed",
             SettingId::UpdateCheck => "updateCheck",
+            SettingId::AutoArchive => "autoArchive",
         }
     }
 }
@@ -123,7 +127,7 @@ const fn def(id: SettingId, label: &'static str, section: SettingSection, contro
 }
 
 /// TS: settingsModel.ts SETTINGS (screen order).
-pub const SETTINGS: [SettingDef; 13] = [
+pub const SETTINGS: [SettingDef; 14] = [
     def(
         SettingId::DefaultAgent,
         "Default agent",
@@ -214,16 +218,78 @@ pub const SETTINGS: [SettingDef; 13] = [
             SettingControl::Choice,
         )
     },
+    SettingDef {
+        global_only: true,
+        ..def(
+            SettingId::AutoArchive,
+            "Auto-archive",
+            SettingSection::Deckhand,
+            SettingControl::Choice,
+        )
+    },
 ];
 
 /// TS: settingsModel.ts APP_FLAG (the config.json key of a global-only setting; Scroll speed, not in the TS, is a
 /// number, not a flag).
-pub const APP_FLAG: [(SettingId, &str); 4] = [
+pub const APP_FLAG: [(SettingId, &str); 5] = [
     (SettingId::AgentHooks, "agent_hooks"),
     (SettingId::Notifications, "notifications"),
     (SettingId::ScrollSpeed, "scroll_speed"),
     (SettingId::UpdateCheck, "update_check"),
+    (SettingId::AutoArchive, "auto_archive_days"),
 ];
+
+/// Not in the TS: the Auto-archive row's choices, as (days, what it does); 0 turns it off.
+pub const AUTO_ARCHIVE_CHOICES: [(f64, &str); 5] = [
+    (0.0, "archive them yourself (backspace or A)"),
+    (3.0, "done or merged, untouched for 3 days"),
+    (7.0, "done or merged, untouched for a week"),
+    (14.0, "done or merged, untouched for two weeks"),
+    (30.0, "done or merged, untouched for a month"),
+];
+
+/// Not in the TS: `auto_archive_days` as config.json stores it, read from the global file's text the settings info
+/// carries (the daemon's settings info predates it).
+fn stored_auto_archive_days(info: &SettingsInfo) -> Option<f64> {
+    let raw = &info.targets.global.as_ref()?.raw;
+    serde_json::from_str::<Value>(raw)
+        .ok()?
+        .get("auto_archive_days")?
+        .as_f64()
+        .filter(|days| days.is_finite() && *days >= 0.0)
+}
+
+/// Not in the TS: the Auto-archive days in effect (`auto_archive_days`, else a week).
+pub fn auto_archive_days(info: &SettingsInfo) -> f64 {
+    crate::auto_archive::auto_archive_days(stored_auto_archive_days(info))
+}
+
+/// Not in the TS: Auto-archive days for display (`off`, `1 day`, `7 days`).
+pub fn auto_archive_text(days: f64) -> String {
+    match days {
+        0.0 => String::from("off"),
+        1.0 => String::from("1 day"),
+        days => format!("{} days", (days * 100.0).round() / 100.0),
+    }
+}
+
+/// Not in the TS: what the Auto-archive in effect does (Global's detail line).
+fn auto_archive_detail(info: &SettingsInfo) -> String {
+    let days = auto_archive_days(info);
+    let what = if days == 0.0 {
+        String::from("off: exited sessions stay until you archive them (backspace or A)")
+    } else {
+        format!(
+            "exited sessions marked done (☑) or in a merged worktree (✓) are archived after {} untouched · f A lists them, A brings one back",
+            auto_archive_text(days)
+        )
+    };
+    if stored_auto_archive_days(info).is_none() {
+        format!("Not set: {what}")
+    } else {
+        what
+    }
+}
 
 /// Not in the TS: the Scroll speed row's choices, as (speed, what it does).
 pub const SCROLL_SPEED_CHOICES: [(f64, &str); 4] = [
@@ -561,6 +627,24 @@ pub fn settings_grid(info: &SettingsInfo) -> Vec<GridRow> {
     SETTINGS
         .iter()
         .map(|def| {
+            if def.id == SettingId::AutoArchive {
+                let set = stored_auto_archive_days(info).is_some();
+                return GridRow {
+                    def: *def,
+                    cells: GridCells {
+                        global: GridCell {
+                            text: auto_archive_text(auto_archive_days(info)),
+                            set,
+                            effective: true,
+                            built_in: (!set).then_some(true),
+                            ..GridCell::default()
+                        },
+                        repository: global_only_cell(),
+                    },
+                    note: None,
+                    warn: None,
+                };
+            }
             if def.id == SettingId::ScrollSpeed {
                 let set = info.scroll_speed.is_some();
                 return GridRow {
@@ -767,6 +851,7 @@ pub fn cell_detail(info: &SettingsInfo, row: &GridRow, column: ConfigTargetKind)
         return match column {
             ConfigTargetKind::Repository => base(String::from("global only: it is about your machine, not the repo")),
             ConfigTargetKind::Global if id == SettingId::ScrollSpeed => base(scroll_speed_detail(info)),
+            ConfigTargetKind::Global if id == SettingId::AutoArchive => base(auto_archive_detail(info)),
             ConfigTargetKind::Global => base(app_flag_detail(info, id).to_owned()),
         };
     }
@@ -1028,6 +1113,10 @@ pub fn choice_options(info: &SettingsInfo, id: SettingId, target: ConfigTargetKi
             option("on", flag(true), Some("look for a new Deckhand release once a day")),
             option("off", flag(false), Some("deckhand update still looks when you run it")),
         ],
+        SettingId::AutoArchive => AUTO_ARCHIVE_CHOICES
+            .iter()
+            .map(|(days, detail)| option(&auto_archive_text(*days), text(&days.to_string()), Some(detail)))
+            .collect(),
         SettingId::ScrollSpeed => {
             let current = scroll_speed_text(scroll_speed(info));
             let mut options: Vec<ChoiceOption> = SCROLL_SPEED_CHOICES
@@ -1141,6 +1230,14 @@ pub fn current_choice(
     options: &[ChoiceOption],
 ) -> CurrentChoice {
     let position = |found: &dyn Fn(&ChoiceOption) -> bool| options.iter().position(found);
+    if id == SettingId::AutoArchive {
+        let current = Some(StringOrBool::String(auto_archive_days(info).to_string()));
+        let index = position(&|option| option.value == current);
+        return CurrentChoice {
+            index,
+            current: stored_auto_archive_days(info).and(index),
+        };
+    }
     if id == SettingId::ScrollSpeed {
         let current = Some(StringOrBool::String(scroll_speed_text(scroll_speed(info))));
         let index = position(&|option| option.value == current);
@@ -1197,6 +1294,17 @@ pub fn choice_change(
     option: &ChoiceOption,
 ) -> Option<SettingChange> {
     let value = option.value.as_ref().map(or_bool_value);
+    if id == SettingId::AutoArchive {
+        let Some(StringOrBool::String(text)) = &option.value else {
+            return None;
+        };
+        let days = text.parse::<f64>().ok()?;
+        let unchanged = stored_auto_archive_days(info) == Some(days);
+        return (!unchanged).then(|| SettingChange {
+            path: vec![String::from("auto_archive_days")],
+            value: serde_json::Number::from_f64(days).map(Value::Number),
+        });
+    }
     if id == SettingId::ScrollSpeed {
         let Some(StringOrBool::String(text)) = &option.value else {
             return None;
@@ -2126,6 +2234,7 @@ fn built_in_detail(id: SettingId) -> &'static str {
         SettingId::Notifications => "Off: no desktop notifications.",
         SettingId::ScrollSpeed => "Not set: 1, each wheel event as your terminal sends it.",
         SettingId::UpdateCheck => "Off: Deckhand doesn't look for new releases (deckhand update still does).",
+        SettingId::AutoArchive => "Not set: done or merged sessions are archived after a week untouched.",
     }
 }
 
@@ -2741,6 +2850,7 @@ mod tests {
                 "Agents/Notifications",
                 "Agents/Scroll speed",
                 "Deckhand/Update check",
+                "Deckhand/Auto-archive",
             ]
         );
     }
@@ -2982,6 +3092,49 @@ mod tests {
                 .starts_with("Off: Deckhand doesn't look")
         );
         assert_eq!(choice_change(&off, UpdateCheck, Global, &options[1]), None);
+    }
+
+    // Not in the TS: Auto-archive is a global-only number of days, a week unless set, 0 for off.
+    #[test]
+    fn auto_archive_row() {
+        use SettingId::AutoArchive;
+        let unset = settings_info(Some(REPO), Some(global()), false, None);
+        let cell = row(&unset, AutoArchive).cells.global;
+        assert_eq!(
+            (cell.text.as_str(), cell.set, cell.built_in),
+            ("7 days", false, Some(true))
+        );
+        assert!(
+            detail(&unset, AutoArchive, Global)
+                .relation
+                .starts_with("Not set: exited sessions marked done")
+        );
+        let options = choice_options(&unset, AutoArchive, Global);
+        let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(labels, ["off", "3 days", "7 days", "14 days", "30 days"]);
+        let current = current_choice(&unset, AutoArchive, Global, &options);
+        assert_eq!((current.index, current.current), (Some(2), None));
+        assert_eq!(
+            choice_change(&unset, AutoArchive, Global, &options[0]),
+            Some(SettingChange {
+                path: vec![String::from("auto_archive_days")],
+                value: Some(json!(0.0)),
+            })
+        );
+        let off = settings_info(
+            Some(REPO),
+            Some(with(global(), "auto_archive_days", json!(0))),
+            false,
+            None,
+        );
+        let cell = row(&off, AutoArchive).cells.global;
+        assert_eq!((cell.text.as_str(), cell.set), ("off", true));
+        assert!(
+            detail(&off, AutoArchive, Global)
+                .relation
+                .starts_with("off: exited sessions stay")
+        );
+        assert_eq!(choice_change(&off, AutoArchive, Global, &options[0]), None);
     }
 
     // Not in the TS: Scroll speed is a global-only number with a few choices, plus one set with + / −.

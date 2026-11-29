@@ -974,7 +974,7 @@ fn json_of<T: Serialize>(value: &Option<T>) -> Option<Value> {
 }
 
 /// The AppConfig properties in normalizeAppConfig key order (all of them, as `Object.keys` lists them).
-fn properties(config: &AppConfig) -> [(&'static str, Option<Value>); 12] {
+fn properties(config: &AppConfig) -> [(&'static str, Option<Value>); 13] {
     [
         ("dev_command", json_of(&config.dev_command)),
         ("attach_scroll_sensitivity", json_of(&config.attach_scroll_sensitivity)),
@@ -987,6 +987,7 @@ fn properties(config: &AppConfig) -> [(&'static str, Option<Value>); 12] {
         ("scroll_speed", json_of(&config.scroll_speed)),
         ("allow_deckhand_commands", json_of(&config.allow_deckhand_commands)),
         ("update_check", json_of(&config.update_check)),
+        ("auto_archive_days", json_of(&config.auto_archive_days)),
         ("defaults", config.defaults.clone()),
     ]
 }
@@ -1050,6 +1051,7 @@ pub fn patch_app_config(patch: AppConfig) -> Task<Result<AppConfig>> {
             scroll_speed: patch.scroll_speed.or(current.scroll_speed),
             allow_deckhand_commands: patch.allow_deckhand_commands.or(current.allow_deckhand_commands),
             update_check: patch.update_check.or(current.update_check),
+            auto_archive_days: patch.auto_archive_days.or(current.auto_archive_days),
             defaults: patch.defaults.or(current.defaults),
         })
     })

@@ -536,6 +536,51 @@ impl SettingsFlow {
         });
     }
 
+    /// Not in the TS: saves the Auto-archive days (`auto_archive_days` in config.json; 0 turns it off), which the daemon
+    /// applies with its next check (within five minutes).
+    pub fn save_auto_archive(
+        &mut self,
+        label: &str,
+        days: f64,
+        props: &SettingsFlowProps<'_>,
+        cx: &mut FlowCx<App, Self>,
+    ) {
+        cx.set_busy(true);
+        let patch = AppConfig {
+            auto_archive_days: Some(JsNumber(days)),
+            ..AppConfig::default()
+        };
+        let client = props.client.cloned();
+        let cwd = self.cwd.clone();
+        let label = label.to_owned();
+        cx.spawn(
+            patch_app_config(patch),
+            move |flow: &mut SettingsFlow, result, cx| match result {
+                Ok(_) => {
+                    cx.set_busy(false);
+                    flow.notice = None;
+                    let after: LoadAfter = Box::new(move |_flow, _next, cx| {
+                        let what = if days == 0.0 {
+                            String::from("off (global) · exited sessions stay until you archive them")
+                        } else {
+                            format!(
+                                "after {} (global) · done or merged sessions untouched that long are archived within \
+                                 five minutes",
+                                deckhand_core::settings_model::auto_archive_text(days)
+                            )
+                        };
+                        cx.set_status(Some(format!("{label} {what}")));
+                    });
+                    flow.load_with(client.as_ref(), &cwd, Some(after), false, cx);
+                }
+                Err(error) => {
+                    cx.set_busy(false);
+                    flow.notice = notice(format!("{label} was not saved: {}", error_message(&error)), true);
+                }
+            },
+        );
+    }
+
     /// Not in the TS: saves the Scroll speed (`scroll_speed` in config.json), which Preview focus takes at once and
     /// attaching reads when it starts.
     pub fn save_scroll_speed(
@@ -950,6 +995,14 @@ impl SettingsFlow {
                     && let Ok(speed) = text.parse::<f64>()
                 {
                     self.save_scroll_speed(label, speed, props, cx);
+                }
+                return;
+            }
+            if id == SettingId::AutoArchive {
+                if let Some(StringOrBool::String(text)) = &option.value
+                    && let Ok(days) = text.parse::<f64>()
+                {
+                    self.save_auto_archive(label, days, props, cx);
                 }
                 return;
             }
@@ -1786,6 +1839,8 @@ impl SettingsFlow {
             if clear {
                 let how = if def.id == SettingId::ScrollSpeed {
                     "Enter picks a speed"
+                } else if def.id == SettingId::AutoArchive {
+                    "Enter picks the days (off turns it off)"
                 } else {
                     "Enter switches it on or off"
                 };

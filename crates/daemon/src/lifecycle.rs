@@ -289,10 +289,14 @@ impl Daemon {
         self.start_release_check();
         let detection = self.detect_merges(None);
         drop(spawn(detection));
+        // Not in the TS: sessions done or merged long enough ago are archived now, then with each merge detection.
+        let daemon = self.clone();
+        drop(spawn(async move { daemon.auto_archive().await }));
         let weak = self.downgrade();
         let timer = Interval::every(MERGE_DETECT_INTERVAL, move || {
             if let Some(daemon) = weak.upgrade() {
                 drop(spawn(daemon.detect_merges(None)));
+                drop(spawn(async move { daemon.auto_archive().await }));
             }
         });
         self.merge.borrow_mut().timer = Some(timer);

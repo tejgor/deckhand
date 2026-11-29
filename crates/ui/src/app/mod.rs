@@ -646,12 +646,9 @@ impl App {
     }
 
     /// Not in the TS: the filter is one that collapses sub-sessions and folds the Exited section: the ones that list
-    /// trees of work, active, running and all (attention, exited and archived list what they find, and show every one).
+    /// trees of work, active and all (working, attention, exited and archived list what they find, and show every one).
     pub fn collapses_in_filter(&self) -> bool {
-        matches!(
-            self.browse.session_filter,
-            SessionFilter::Active | SessionFilter::Running | SessionFilter::All
-        )
+        matches!(self.browse.session_filter, SessionFilter::Active | SessionFilter::All)
     }
 
     /// Not in the TS: the sidebar lists sessions in sections by state (`V` switches to your own order).

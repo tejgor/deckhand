@@ -14,6 +14,7 @@ use crate::agent_signals::needs_attention;
 use crate::display::session_path_title_by;
 use crate::jsstr::{js_len, js_slice, js_split_whitespace, js_to_lower, js_trim, json_stringify_str};
 use crate::session_order::SessionLike;
+use crate::session_sections::{SessionSection, session_section};
 use deckhand_protocol::data::{AttentionState, ExitReason, SessionRecord, SessionStatus, SetupState};
 /// TS: sessionFeatures.ts SessionFilter (persisted in ui-state.json, so defined by deckhand-protocol).
 pub use deckhand_protocol::records::SessionFilter;
@@ -21,7 +22,7 @@ pub use deckhand_protocol::records::SessionFilter;
 /// TS: sessionFeatures.ts SESSION_FILTERS (the filter menu's order).
 pub const SESSION_FILTERS: [SessionFilter; 6] = [
     SessionFilter::Active,
-    SessionFilter::Running,
+    SessionFilter::Working,
     SessionFilter::Attention,
     SessionFilter::Exited,
     SessionFilter::Archived,
@@ -31,7 +32,7 @@ pub const SESSION_FILTERS: [SessionFilter; 6] = [
 /// TS: sessionFeatures.ts SESSION_FILTER_KEYS.
 pub const SESSION_FILTER_KEYS: [(SessionFilter, &str); 6] = [
     (SessionFilter::Active, "a"),
-    (SessionFilter::Running, "r"),
+    (SessionFilter::Working, "w"),
     (SessionFilter::Attention, "!"),
     (SessionFilter::Exited, "e"),
     (SessionFilter::Archived, "A"),
@@ -42,7 +43,7 @@ pub const SESSION_FILTER_KEYS: [(SessionFilter, &str); 6] = [
 pub fn session_filter_key(filter: SessionFilter) -> &'static str {
     match filter {
         SessionFilter::Active => "a",
-        SessionFilter::Running => "r",
+        SessionFilter::Working => "w",
         SessionFilter::Attention => "!",
         SessionFilter::Exited => "e",
         SessionFilter::Archived => "A",
@@ -66,16 +67,30 @@ fn attention_state(session: &SessionRecord) -> Option<AttentionState> {
     session.attention.as_ref().map(|attention| attention.state)
 }
 
-/// TS: sessionFeatures.ts sessionBlocked (asks, failed, rate-limited, or exited failed or interrupted).
+/// TS: sessionFeatures.ts sessionBlocked (asks, failed, rate-limited, or exited failed or interrupted). Not in the TS:
+/// an exited session is blocked by how it ended, not by what it last showed (the daemon keeps that after an exit, so
+/// one stopped mid-question would wait on you for ever): it failed, was interrupted or still owes its setup (`s`
+/// retries it), and is not marked done.
 pub fn session_blocked(session: &SessionRecord) -> bool {
+    if session.status == SessionStatus::Exited {
+        let setup_owed = session
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.state != SetupState::Complete);
+        let ended_badly = matches!(session.exit_reason, Some(ExitReason::Failed | ExitReason::Interrupted));
+        return !truthy(session.done_at.as_ref()) && (ended_badly || setup_owed);
+    }
     let state = attention_state(session);
     (state != Some(AttentionState::ResponseEnded) && needs_attention(state))
         || matches!(session.exit_reason, Some(ExitReason::Failed | ExitReason::Interrupted))
 }
 
-/// TS: sessionFeatures.ts sessionHasUnreadReply.
+/// TS: sessionFeatures.ts sessionHasUnreadReply. Not in the TS: an exited session you marked done has dealt with its
+/// reply.
 pub fn session_has_unread_reply(session: &SessionRecord) -> bool {
-    attention_state(session) == Some(AttentionState::ResponseEnded) && session.reply_read != Some(true)
+    attention_state(session) == Some(AttentionState::ResponseEnded)
+        && session.reply_read != Some(true)
+        && !(session.status == SessionStatus::Exited && truthy(session.done_at.as_ref()))
 }
 
 /// TS: sessionFeatures.ts sessionNeedsAttention.
@@ -121,18 +136,8 @@ pub fn session_is_active(session: &SessionRecord) -> bool {
     if truthy(session.archived_at.as_ref()) {
         return false;
     }
-    let done = truthy(session.done_at.as_ref());
-    if session.status == SessionStatus::Exited {
-        let setup_owed = session
-            .setup
-            .as_ref()
-            .is_some_and(|setup| setup.state != SetupState::Complete);
-        // How it ended, not what it last showed: a session stopped mid-question keeps that attention.
-        let ended_badly = matches!(session.exit_reason, Some(ExitReason::Failed | ExitReason::Interrupted));
-        !done && (ended_badly || setup_owed)
-    } else {
-        true
-    }
+    // Exited: only one that needs you (how it ended, unless done); running: done or not.
+    session.status != SessionStatus::Exited || session_blocked(session)
 }
 
 /// TS: sessionFeatures.ts filterSessionList (`task_title`: the task a session works on, so search finds it). Not in
@@ -203,9 +208,11 @@ pub fn filter_session_list_keeping<'a, S: SessionLike>(
             || match filter {
                 SessionFilter::All => true,
                 SessionFilter::Archived => archived,
-                SessionFilter::Active => !archived && active_trees.contains(root_of(session)),
+                // Not in the TS: a search from the active view looks through every unarchived session.
+                SessionFilter::Active => !archived && (!terms.is_empty() || active_trees.contains(root_of(session))),
                 SessionFilter::Attention => !archived && session_needs_attention(session),
-                SessionFilter::Running => !archived && session.status != SessionStatus::Exited,
+                // Not in the TS: the agent's turn, or background work after it (the state view's Working).
+                SessionFilter::Working => !archived && session_section(session) == SessionSection::Working,
                 SessionFilter::Exited => !archived && session.status == SessionStatus::Exited,
             };
         if !matches_state {
@@ -264,7 +271,9 @@ pub fn filter_session_list_keeping<'a, S: SessionLike>(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionFilterCounts {
     pub active: usize,
-    pub running: usize,
+    /// Not in the TS: was `running` (read as such).
+    #[serde(alias = "running")]
+    pub working: usize,
     pub attention: usize,
     pub exited: usize,
     pub archived: usize,
@@ -276,7 +285,7 @@ impl SessionFilterCounts {
     pub fn get(&self, filter: SessionFilter) -> usize {
         match filter {
             SessionFilter::Active => self.active,
-            SessionFilter::Running => self.running,
+            SessionFilter::Working => self.working,
             SessionFilter::Attention => self.attention,
             SessionFilter::Exited => self.exited,
             SessionFilter::Archived => self.archived,
@@ -295,7 +304,7 @@ pub fn session_filter_counts<S: SessionLike>(
     let count = |filter| filter_session_list(sessions, filter, query, task_title).len();
     SessionFilterCounts {
         active: count(SessionFilter::Active),
-        running: count(SessionFilter::Running),
+        working: count(SessionFilter::Working),
         attention: count(SessionFilter::Attention),
         exited: count(SessionFilter::Exited),
         archived: count(SessionFilter::Archived),
@@ -883,7 +892,7 @@ pub(crate) mod tests {
             session_filter_counts(&list, "", None),
             SessionFilterCounts {
                 active: 2,
-                running: 1,
+                working: 1,
                 attention: 1,
                 exited: 1,
                 archived: 1,
@@ -894,7 +903,7 @@ pub(crate) mod tests {
             session_filter_counts(&list, "special", None),
             SessionFilterCounts {
                 active: 0,
-                running: 0,
+                working: 0,
                 attention: 0,
                 exited: 0,
                 archived: 1,

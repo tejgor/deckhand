@@ -19,10 +19,10 @@
 ⟦magenta⟧│   ⟦⟧Scroll speed       ⟦cyan bold⟧● ⟦gray italic⟧1 (built-in)                                                              ⟦magenta⟧│
 ⟦magenta⟧│  ⟦magentaBright bold⟧Deckhand                                                                                        ⟦magenta⟧│
 ⟦magenta⟧│   ⟦⟧Update check       ⟦cyan bold⟧● ⟦gray italic⟧on (built-in)                                                             ⟦magenta⟧│
+⟦magenta⟧│   ⟦⟧Auto-archive       ⟦cyan bold⟧● ⟦gray italic⟧7 days (built-in)                                                         ⟦magenta⟧│
 ⟦magenta⟧│ ⟦gray⟧╭──────────────────────────────────────────────────────────────────────────────────────────────╮ ⟦magenta⟧│
 ⟦magenta⟧│ ⟦gray⟧│ ⟦green bold⟧This repo ⟦gray⟧· ⟦yellow⟧Applies once trusted — you'll be asked the first time it runs (or press T)       ⟦gray⟧│ ⟦magenta⟧│
 ⟦magenta⟧│ ⟦gray⟧╰──────────────────────────────────────────────────────────────────────────────────────────────╯ ⟦magenta⟧│
-⟦magenta⟧│                                                                                                  │
 ⟦magenta⟧│                                                                                                  │
 ⟦magenta⟧│                                                                                                  │
 ⟦magenta⟧│                                                                                                  │

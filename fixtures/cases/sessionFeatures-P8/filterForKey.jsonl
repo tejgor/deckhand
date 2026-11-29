@@ -12,7 +12,7 @@
 {"args":["all"],"ret":{"$u":1}}
 {"args":["e"],"ret":"exited"}
 {"args":["f"],"ret":{"$u":1}}
-{"args":["r"],"ret":"running"}
+{"args":["r"],"ret":{"$u":1}}
 {"args":["x"],"ret":{"$u":1}}
 {"args":["中"],"ret":{"$u":1}}
 {"args":["😀"],"ret":{"$u":1}}

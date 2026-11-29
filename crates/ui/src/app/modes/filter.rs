@@ -14,7 +14,7 @@ pub static KEYMAP: Keymap = &[
     Binding {
         keys: &[
             KeySpec::Char("a"),
-            KeySpec::Char("r"),
+            KeySpec::Char("w"),
             KeySpec::Char("!"),
             KeySpec::Char("e"),
             KeySpec::Char("A"),
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(app.mode, Mode::PickFilter);
         let back = app.filter.clone();
         for expected in [
-            SessionFilter::Running,
+            SessionFilter::Working,
             SessionFilter::Attention,
             SessionFilter::Exited,
             SessionFilter::Archived,
@@ -168,10 +168,10 @@ mod tests {
         pick_filter(&mut app, &Input::text("g"), back.as_ref());
         assert_eq!(app.browse.session_filter, SessionFilter::Active);
         pick_filter(&mut app, &key(|key| key.down_arrow = true), back.as_ref());
-        assert_eq!(app.browse.session_filter, SessionFilter::Running);
+        assert_eq!(app.browse.session_filter, SessionFilter::Working);
         // Other keys leave the shown filter, and the menu open.
         pick_filter(&mut app, &Input::text("z"), back.as_ref());
-        assert_eq!(app.browse.session_filter, SessionFilter::Running);
+        assert_eq!(app.browse.session_filter, SessionFilter::Working);
         assert_eq!(app.mode, Mode::PickFilter);
     }
 
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(app.mode, Mode::Browse);
         for (text, filter) in [
             ("a", SessionFilter::Active),
-            ("r", SessionFilter::Running),
+            ("w", SessionFilter::Working),
             ("!", SessionFilter::Attention),
             ("e", SessionFilter::Exited),
             ("*", SessionFilter::All),
@@ -214,13 +214,13 @@ mod tests {
         let (mut app, _rx) = app(AppProps::default());
         app.data.repo_sessions = vec![session("a", "Alpha", SessionStatus::Running)];
         app.set_selected_id(Some("a".to_owned()));
-        app.browse.session_filter = SessionFilter::Running;
+        app.browse.session_filter = SessionFilter::Working;
         open(&mut app);
         let back = app.filter.clone();
         pick_filter(&mut app, &Input::text("j"), back.as_ref());
         app.set_selected_id(Some("other".to_owned()));
         pick_filter(&mut app, &key(|key| key.escape = true), back.as_ref());
-        assert_eq!(app.browse.session_filter, SessionFilter::Running);
+        assert_eq!(app.browse.session_filter, SessionFilter::Working);
         assert_eq!(app.browse.selected_id.as_deref(), Some("a"));
         assert_eq!((app.mode, app.filter.clone()), (Mode::Browse, None));
         open(&mut app);
@@ -240,8 +240,8 @@ mod tests {
     #[test]
     fn fast_typed_pairs_pick_in_the_menu_at_once() {
         let (mut app, _rx) = app(AppProps::default());
-        open_filter_menu(&mut app, &Input::text("fr"));
-        assert_eq!(app.browse.session_filter, SessionFilter::Running);
+        open_filter_menu(&mut app, &Input::text("fw"));
+        assert_eq!(app.browse.session_filter, SessionFilter::Working);
         assert_eq!((app.mode, app.filter.clone()), (Mode::Browse, None));
         open_filter_menu(&mut app, &Input::text("ff"));
         assert_eq!(app.browse.session_filter, SessionFilter::Active);
@@ -249,7 +249,7 @@ mod tests {
         // A second key that picks nothing leaves the menu open; its j/k move from the current filter.
         open_filter_menu(&mut app, &Input::text("fj"));
         assert_eq!(app.mode, Mode::PickFilter);
-        assert_eq!(app.browse.session_filter, SessionFilter::Running);
+        assert_eq!(app.browse.session_filter, SessionFilter::Working);
         assert_eq!(app.filter.map(|back| back.filter), Some(SessionFilter::Active));
     }
 }

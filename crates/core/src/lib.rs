@@ -4,6 +4,7 @@ pub mod agent_guide;
 pub mod agent_signals;
 pub mod agent_versions;
 pub mod agents;
+pub mod auto_archive;
 pub mod changes_model;
 pub mod config_draft;
 pub mod daemon_build;

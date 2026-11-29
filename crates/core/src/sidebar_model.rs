@@ -19,7 +19,8 @@ use crate::session_features::{
     session_has_unread_reply, session_is_active,
 };
 use crate::session_order::{
-    SessionLike, count_hidden_session_descendants, count_session_descendants, session_depth, session_has_children,
+    SessionLike, count_hidden_session_descendants, count_session_descendants, session_depth, session_descendants,
+    session_has_children,
 };
 use crate::session_sections::{SessionSection, in_section, session_section};
 use crate::task_list::LineCount;
@@ -327,10 +328,11 @@ fn listed_sessions<'a>(
     all_sessions: &[&'a SessionRecord],
     filter: SessionFilter,
     sectioned: bool,
-    kept: Option<&str>,
+    shown: &HashSet<&str>,
 ) -> (Vec<&'a SessionRecord>, HashMap<SessionSection, Vec<&'a SessionRecord>>) {
-    // Not in the TS: the selected row the filter no longer lists (kept until you move off it) is listed too, so it
-    // keeps its place in the tree.
+    // Not in the TS: rows shown although the filter does not list them (`shown`: the selected one, kept until you move
+    // off it; in the active view, what a search found in finished trees) are listed too, so they keep their place in
+    // the tree.
     let filtered: HashSet<&str> = filter_session_list(all_sessions, filter, "", None)
         .into_iter()
         .map(|session| session.id.as_str())
@@ -338,7 +340,7 @@ fn listed_sessions<'a>(
     let listed: Vec<&SessionRecord> = all_sessions
         .iter()
         .copied()
-        .filter(|session| filtered.contains(session.id.as_str()) || kept == Some(session.id.as_str()))
+        .filter(|session| filtered.contains(session.id.as_str()) || shown.contains(session.id.as_str()))
         .collect();
     let sections = if sectioned {
         SessionSection::ALL
@@ -373,7 +375,7 @@ pub fn section_parents<'a>(
     all_sessions: &[&'a SessionRecord],
     filter: SessionFilter,
 ) -> Vec<Option<&'a SessionRecord>> {
-    let (listed, sections) = listed_sessions(all_sessions, filter, true, None);
+    let (listed, sections) = listed_sessions(all_sessions, filter, true, &HashSet::new());
     rows.iter()
         .map(|session| {
             let section = sections.get(&session_section(session)).unwrap_or(&listed);
@@ -425,10 +427,17 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
     let mut dev_shown: HashSet<String> = HashSet::new();
     // ▾ ▸ and +N count the sub-sessions this view lists (an archived one is gone from the active view); depth and
     // titles still follow every ancestor.
-    let kept = input
-        .selected_id
-        .filter(|selected| input.rows.iter().any(|row| row.id == *selected));
-    let (listed, sections) = listed_sessions(input.all_sessions, input.filter, input.sectioned, kept);
+    // The active view searches every unarchived session: what it shows is what it lists. Elsewhere only the kept row.
+    let shown: HashSet<&str> = if input.filter == SessionFilter::Active {
+        input.rows.iter().map(|row| row.id.as_str()).collect()
+    } else {
+        input
+            .selected_id
+            .filter(|selected| input.rows.iter().any(|row| row.id == *selected))
+            .into_iter()
+            .collect()
+    };
+    let (listed, sections) = listed_sessions(input.all_sessions, input.filter, input.sectioned, &shown);
     let all_listed = listed.clone();
     let stacked = stacked_counts(input.all_sessions.iter().copied());
     let integration = integration_rows(&listed, input.all_sessions, &stacked);
@@ -585,12 +594,17 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
             parts.push(item);
         }
         // Not in the TS: in the active view, the top of a tree listed for its live sub-sessions, its own work over.
+        // Not in the TS: in the active view, the top of a tree listed for its live sub-sessions, its own work over (not
+        // a finished tree a search found).
         let context = input.filter == SessionFilter::Active
             && !session_is_active(session)
             && session
                 .parent_session_id
                 .as_deref()
-                .is_none_or(|parent| !all_listed.iter().any(|listed| listed.id == parent));
+                .is_none_or(|parent| !all_listed.iter().any(|listed| listed.id == parent))
+            && session_descendants(&session.id, input.all_sessions)
+                .into_iter()
+                .any(|below| session_is_active(below));
         let dimmed = !selected && (row_dimmed(session, input.filter) || context);
         out.push(SidebarRow {
             id: session.id.clone(),
@@ -2194,6 +2208,34 @@ mod tests {
                 .iter()
                 .any(|line| line.contains('✉'))
         );
+    }
+
+    #[test]
+    fn a_search_from_the_active_view_shows_finished_trees_as_trees() {
+        let lead = sess("lead", json!({"title": "lead", "status": "exited"}));
+        let live = sess("live", json!({"parentSessionId": "lead", "subSessionKind": "clean"}));
+        let over = sess("over", json!({"title": "over", "status": "exited"}));
+        let over_child = sess(
+            "over-child",
+            json!({"parentSessionId": "over", "subSessionKind": "clean", "status": "exited"}),
+        );
+        let all = [&lead, &live, &over, &over_child];
+        // A search found the finished tree; the live one is listed too.
+        let rows = rows_of(
+            &all,
+            Opts {
+                filter: Some(SessionFilter::Active),
+                ..Opts::default()
+            },
+        );
+        let flags: Vec<(bool, bool)> = rows
+            .iter()
+            .map(|row| (row.dimmed, row_text(row).contains("↳")))
+            .collect();
+        // The finished top of the live tree is dimmed; the found finished tree is not, and keeps its ▾ and indent.
+        assert_eq!(flags, [(true, false), (false, true), (false, false), (false, true)]);
+        assert!(row_text(&rows[2]).contains('▾'), "{}", row_text(&rows[2]));
+        assert!(row_text(&rows[0]).contains('▾'), "{}", row_text(&rows[0]));
     }
 
     #[test]
