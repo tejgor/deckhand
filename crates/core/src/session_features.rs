@@ -115,8 +115,8 @@ pub fn reply_was_read(session: &SessionRecord) -> bool {
 pub type TaskTitleOf<'a> = &'a dyn Fn(&SessionRecord) -> Option<String>;
 
 /// Not in the TS: whether `session` is live work, what the active view lists: not archived, and either still running
-/// (or starting) and not marked done, or needing you: a running one asking or with an unread reply even when done,
-/// an exited one that failed, was interrupted or still owes its setup (`s` retries it) unless done.
+/// (or starting), done or not, or exited needing you: it failed, was interrupted or still owes its setup (`s` retries
+/// it), and is not marked done. Done counts only once a session has exited.
 pub fn session_is_active(session: &SessionRecord) -> bool {
     if truthy(session.archived_at.as_ref()) {
         return false;
@@ -131,7 +131,7 @@ pub fn session_is_active(session: &SessionRecord) -> bool {
         let ended_badly = matches!(session.exit_reason, Some(ExitReason::Failed | ExitReason::Interrupted));
         !done && (ended_badly || setup_owed)
     } else {
-        !done || session_needs_attention(session)
+        true
     }
 }
 
@@ -678,7 +678,8 @@ pub(crate) mod tests {
         let cases = [
             ("running", member("s", "", Running, false, None), true),
             ("starting", member("s", "", Starting, false, None), true),
-            ("running, done", member("s", "", Running, true, None), false),
+            ("running, done", member("s", "", Running, true, None), true),
+            ("exited, done", member("s", "", Exited, true, None), false),
             ("running, done, asking you", asking(true), true),
             ("exited", member("s", "", Exited, false, None), false),
             ("failed", member("s", "", Exited, false, Some(ExitReason::Failed)), true),
@@ -729,28 +730,28 @@ pub(crate) mod tests {
     fn the_active_view_lists_whole_trees_with_live_work() {
         use SessionStatus::{Exited, Running};
         let sessions = [
-            // Over: an exited parent whose sub-sessions are exited or done.
+            // Over: an exited parent whose sub-sessions have exited, one of them done.
             member("over", "", Exited, false, None),
             member("over-a", "over", Exited, false, None),
-            member("over-b", "over", Running, true, None),
+            member("over-b", "over", Exited, true, None),
             // Live below: the exited parent and its exited sibling come with it.
             member("lead", "", Exited, true, None),
             member("lead-a", "lead", Exited, false, None),
             member("lead-b", "lead", Running, false, None),
-            // A done session with nothing under it.
+            // Done but still running: it stays until it exits.
             member("done", "", Running, true, None),
             member("live", "", Running, false, None),
         ];
         assert_eq!(
             listed_ids(&sessions, SessionFilter::Active, ""),
-            ["lead", "lead-a", "lead-b", "live"]
+            ["lead", "lead-a", "lead-b", "done", "live"]
         );
         // The row you are on stays (with its tree's parents) until you move off it.
         let kept: Vec<&str> = filter_session_list_keeping(&sessions, SessionFilter::Active, "", None, Some("over-a"))
             .into_iter()
             .map(|session| session.id.as_str())
             .collect();
-        assert_eq!(kept, ["over", "over-a", "lead", "lead-a", "lead-b", "live"]);
+        assert_eq!(kept, ["over", "over-a", "lead", "lead-a", "lead-b", "done", "live"]);
     }
 
     fn child() -> SessionRecord {

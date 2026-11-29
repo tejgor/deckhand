@@ -3140,6 +3140,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn marking_an_interrupted_session_done_says_it_leaves_the_active_view() {
+        local(async {
+            let (mut app, mut rx) = with_sessions(1);
+            app.data.repo_sessions[0].status = SessionStatus::Exited;
+            app.data.repo_sessions[0].exit_reason = Some(deckhand_protocol::data::ExitReason::Interrupted);
+            let mut daemon = Daemon::connect(&mut app);
+            crate::app::effects::sync_selection(&mut app);
+            assert_eq!(ids(&app), ["s0"]);
+            handle_browse(&mut app, &text(" "));
+            let request = daemon.next().await;
+            let mut done = app.data.repo_sessions[0].clone();
+            done.done_at = Some("2026-01-02T00:00:00.000Z".to_owned());
+            daemon.ok(&request, json_of(&done)).await;
+            apply(&mut app, &mut rx).await;
+            // Exited and done: its work is over, but the row stays until you move off it.
+            assert_eq!(
+                app.messages.status_message.as_deref(),
+                Some("Marked done: Session 0 · it leaves this view when you move off it (* lists it)")
+            );
+            assert_eq!(ids(&app), ["s0"]);
+        });
+    }
+
+    #[test]
     fn space_toggles_done_and_says_so() {
         local(async {
             let (mut app, mut rx) = with_sessions(1);
@@ -3153,11 +3177,9 @@ pub(crate) mod tests {
             done.done_at = Some("2026-01-02T00:00:00.000Z".to_owned());
             daemon.ok(&request, json_of(&done)).await;
             apply(&mut app, &mut rx).await;
-            // Done work leaves the active view; its row stays until you move off it, so space undoes it.
-            assert_eq!(
-                app.messages.status_message.as_deref(),
-                Some("Marked done: Session 0 · it leaves this view when you move off it (* lists it)")
-            );
+            // Still running, it stays in the active view (done counts once it exits).
+            assert_eq!(app.messages.status_message.as_deref(), Some("Marked done: Session 0"));
+            assert_eq!(ids(&app), ["s0"]);
             assert!(app.data.repo_sessions[0].done_at.is_some());
             handle_browse(&mut app, &text(" "));
             let request = daemon.next().await;
