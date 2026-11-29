@@ -266,6 +266,8 @@ pub struct BoardOptions<'a> {
     pub scope: BoardScope<'a>,
     /// Lines whose lines are hidden (`c`).
     pub folded: &'a [String],
+    /// Not in the TS: finished trees whose lines are shown (`c`; they show only their top line until then).
+    pub expanded: &'a [String],
     /// For the brief marker.
     pub notes: &'a NoteMap,
 }
@@ -302,17 +304,22 @@ fn push_tree(rows: &mut Vec<BoardRow>, list: &TaskList, root: &Line, section: Se
     }
 }
 
-/// A finished tree's row: its top line only (with its count).
-fn done_row(list: &TaskList, line: &Line, options: &BoardOptions<'_>) -> BoardRow {
+/// A finished tree's rows: its top line only (with its count, folded: `▸`), or, opened with `c`, the lines under it
+/// too.
+fn push_done(rows: &mut Vec<BoardRow>, list: &TaskList, line: &Line, options: &BoardOptions<'_>) {
+    if options.expanded.contains(&line.id) {
+        push_tree(rows, list, line, Section::Done, options);
+        return;
+    }
     let count = list.count(&line.id);
-    BoardRow::Line {
+    rows.push(BoardRow::Line {
         line: Box::new(line.clone()),
         section: Section::Done,
         depth: 0,
         count: (count.total > 0).then_some(count),
-        folded: false,
+        folded: count.total > 0,
         brief: options.notes.brief(&line.id).is_some(),
-    }
+    });
 }
 
 /// The board's rows: the open trees in list order (a tree with an open line anywhere in it), then the finished trees
@@ -378,7 +385,7 @@ pub fn board_rows(list: &TaskList, options: &BoardOptions<'_>) -> Vec<BoardRow> 
         });
         for task in &groups.done {
             if let Some(line) = line_of(&task.id) {
-                rows.push(done_row(list, line, options));
+                push_done(&mut rows, list, line, options);
             }
         }
         if !groups.older_done.is_empty() {
@@ -389,7 +396,7 @@ pub fn board_rows(list: &TaskList, options: &BoardOptions<'_>) -> Vec<BoardRow> 
             if options.show_older {
                 for task in &groups.older_done {
                     if let Some(line) = line_of(&task.id) {
-                        rows.push(done_row(list, line, options));
+                        push_done(&mut rows, list, line, options);
                     }
                 }
             }
@@ -812,6 +819,7 @@ mod tests {
             now_ms: now(),
             scope,
             folded,
+            expanded: &[],
             notes,
         }
     }
@@ -855,6 +863,41 @@ mod tests {
         assert_eq!(
             describe(&shown[shown.len() - 2..]),
             ["older 1 true", "done [x] Old thing"]
+        );
+    }
+
+    #[test]
+    fn a_finished_tree_shows_its_top_line_until_c_shows_its_lines() {
+        let list = TaskList::parse(
+            "- [x] Shipped parser <!-- dh:t=ship done=2026-11-12 -->\n\
+             \x20 - [x] lexer <!-- dh:t=lex done=2026-11-12 -->\n\
+             \x20   - [x] tokens <!-- dh:t=tok done=2026-11-12 -->\n\
+             \x20 - [x] grammar <!-- dh:t=gram done=2026-11-12 -->\n",
+        );
+        let notes = NoteMap::default();
+        let done = |rows: &[BoardRow]| -> Vec<String> {
+            describe(rows).into_iter().filter(|row| row.contains("done ")).collect()
+        };
+        // Folded: its top line, with its count.
+        let rows = board_rows(&list, &options(&notes, &[], BoardScope::All));
+        assert_eq!(done(&rows), ["done [x] Shipped parser 2/2 folded"]);
+        // c shows its lines, under it; a line folded inside it stays folded.
+        let expanded = [String::from("ship")];
+        let folded = [String::from("lex")];
+        let rows = board_rows(
+            &list,
+            &BoardOptions {
+                expanded: &expanded,
+                ..options(&notes, &folded, BoardScope::All)
+            },
+        );
+        assert_eq!(
+            done(&rows),
+            [
+                "done [x] Shipped parser 2/2",
+                "  done [x] lexer 1/1 folded",
+                "  done [x] grammar",
+            ]
         );
     }
 

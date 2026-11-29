@@ -336,7 +336,7 @@ The restart checklist (also shown on connecting after the daemon stopped with se
 | `n` | Start a session on a line nobody is on: the usual form in a new worktree, or, under a session's line, a sub-session of that session (stacked on its branch) |
 | `w` | Move the line: to the backlog, under another line (**Lines**), or onto a session (**Sessions**: its line, or a step of it when it has one); `tab` switches, `/` searches |
 | `o` | Select the session on the line |
-| `c` | Hide or show the line's lines (on a line without any: its parent's) |
+| `c` | Hide or show the line's lines (on a line without any: its parent's). A finished tree under **Done** shows only its top line until `c` shows its lines |
 | `v` | Show only the selected session's line (or its nearest ancestor's), or everything again |
 | `tab` | Switch to the Notes view, and back |
 | `E` | Open the line's note in Cursor or VS Code (on an empty row: the list's file) |

@@ -26,6 +26,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 
 ### Fixed
 
+- **Finished lines can be opened on the board**: a finished line under **Done** showed only its top line, with no way to see the lines under it. It now shows `▸` with its count, and `c` shows its lines (and folds them again).
 - **Finished sessions no longer wait on you**: a session stopped while it was asking something, or a failed or interrupted one you marked done, still counted as needing you (`! N`, `!` and the attention filter) until you archived it. An exited session now needs you only when it failed, was interrupted or its setup did not finish, and is not marked done; marking an exited session done also clears its unread reply.
 - **Search from the active view finds finished sessions**: since the active view lists open work only, `/` there looked only through live trees; it looks through every unarchived session again.
 - **The resume offer after a restart no longer comes back**: a session you chose to resume that could not be resumed (an Antigravity session sharing its directory with another, a deleted worktree) kept being offered in every new Deckhand window, and `esc` did not stop it. Now a session is no longer offered once you resume or skip it, whether or not it could resume, nor while it waits its turn to boot. Needs a daemon restart. See [Resuming after a restart](docs/features.md#resuming-after-a-restart).

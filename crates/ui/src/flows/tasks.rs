@@ -618,6 +618,8 @@ pub struct TasksFlow {
     pub list_rows: usize,
     /// The lines whose lines are hidden (c), kept across attaches by the app's caller.
     pub collapsed_steps: Vec<String>,
+    /// Not in the TS: the finished trees whose lines are shown (c on one; folded to their top line until then).
+    pub expanded_done: Vec<String>,
 }
 
 impl Default for TasksFlow {
@@ -637,6 +639,7 @@ impl Default for TasksFlow {
             body_width: 40,
             list_rows: 10,
             collapsed_steps: Vec::new(),
+            expanded_done: Vec::new(),
         }
     }
 }
@@ -789,6 +792,7 @@ impl TasksFlow {
                     now_ms: date::now_ms(),
                     scope,
                     folded: &self.collapsed_steps,
+                    expanded: &self.expanded_done,
                     notes: props.notes,
                 },
             ),
@@ -1913,6 +1917,18 @@ impl Flow<App> for TasksFlow {
                 cx.set_status(Some("That line has no lines under it to hide".to_owned()));
                 return;
             };
+            // Not in the TS: a finished tree shows only its top line; c on it (or on a line right under it) shows or
+            // hides what is under it.
+            let done_top = section == Section::Done && props.list.parent(&target).is_none();
+            if done_top {
+                if self.expanded_done.contains(&target) {
+                    self.expanded_done.retain(|id| *id != target);
+                } else {
+                    self.expanded_done.push(target.clone());
+                }
+                self.selected = RowSelection::line(&target);
+                return;
+            }
             if self.collapsed_steps.contains(&target) {
                 self.collapsed_steps.retain(|id| *id != target);
             } else {
@@ -2812,6 +2828,45 @@ pub(crate) mod tests {
             n_on(&mut flow, "sch"),
             [r#"SetStatus(Some("That line is done; space reopens it"))"#]
         );
+    }
+
+    #[test]
+    fn c_on_a_finished_tree_shows_its_lines_and_hides_them_again() {
+        let board = Board::new(
+            "- [x] Shipped parser <!-- dh:t=ship done=2099-01-01 -->\n\
+             \x20 - [x] lexer <!-- dh:t=lex done=2099-01-01 -->\n\
+             \x20 - [x] grammar <!-- dh:t=gram done=2099-01-01 -->\n",
+            NoteMap::default(),
+            Vec::new(),
+        );
+        let refs: Vec<&SessionRecord> = board.sessions.iter().collect();
+        let props = props(&board, &refs);
+        let mut flow = TasksFlow {
+            selected: RowSelection::line("ship"),
+            ..TasksFlow::default()
+        };
+        let mut cx = cx();
+        let titles = |flow: &TasksFlow| -> Vec<String> {
+            flow.rows(&props)
+                .iter()
+                .filter_map(|row| match row {
+                    BoardRow::Line { line, folded, .. } => {
+                        Some(format!("{}{}", line.title, if *folded { " ▸" } else { "" }))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // Folded to its top line, with ▸; c shows the lines under it.
+        assert_eq!(titles(&flow), ["Shipped parser ▸"]);
+        typed(&mut flow, &props, &mut cx, "c");
+        assert_eq!(titles(&flow), ["Shipped parser", "lexer", "grammar"]);
+        // c on a line under it folds the tree again, which takes the selection.
+        flow.selected = RowSelection::line("gram");
+        typed(&mut flow, &props, &mut cx, "c");
+        assert_eq!(titles(&flow), ["Shipped parser ▸"]);
+        assert!(flow.expanded_done.is_empty());
+        assert!(flow.collapsed_steps.is_empty());
     }
 
     #[test]
