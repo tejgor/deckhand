@@ -272,7 +272,7 @@ fn kill_groups(pids: impl IntoIterator<Item = u32>) {
 }
 
 /// TS: agentVersionCheck.ts LatestLookup (`program`, its npm package → the latest release; `None` or an error when
-/// unknown). Never called for an agent without an npm package (Antigravity).
+/// unknown). Antigravity, without an npm package, is called with an empty one (see `agy_latest`).
 pub type LatestLookup = Rc<dyn Fn(ProgramKey, String) -> LocalBoxFuture<'static, Result<Option<String>>>>;
 
 /// TS `firstLine`: the first non-blank line, trimmed.
@@ -341,6 +341,64 @@ pub async fn npm_latest(program: ProgramKey, npm_package: &str) -> Result<Option
     }
 }
 
+/// Not in the TS: where Antigravity's own auto-updater reads the latest release, one small JSON file per platform
+/// (`{"version": "1.5.20", "url": …, "sha512": …}`). Not a documented API: when it moves or answers otherwise, the
+/// latest release is unknown again, as before it was read.
+const AGY_MANIFEST_BASE: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+
+/// Not in the TS: the manifest name of this machine's platform for [`AGY_MANIFEST_BASE`], `None` where agy publishes
+/// none.
+fn agy_platform(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("darwin_arm64"),
+        ("macos", "x86_64") => Some("darwin_amd64"),
+        ("linux", "x86_64") => Some("linux_amd64"),
+        ("linux", "aarch64") => Some("linux_arm64"),
+        ("windows", "x86_64") => Some("windows_amd64"),
+        _ => None,
+    }
+}
+
+/// Not in the TS: the version in an agy manifest's text.
+fn agy_manifest_version(text: &str) -> Option<String> {
+    let manifest: Value = serde_json::from_str(text).ok()?;
+    parse_version(manifest.get("version")?.as_str())
+}
+
+/// Not in the TS: Antigravity's latest release, read from the manifest its auto-updater reads for this platform: one
+/// plain request with curl's own User-Agent and nothing about the user (`curl -fsS --max-time 10 <manifest>`).
+/// `DECKHAND_AGENT_LATEST` replaces it as it replaces the npm lookup; a platform agy publishes nothing for is unknown.
+pub async fn agy_latest() -> Result<Option<String>> {
+    if let Some(value) = std::env::var_os(LATEST_OVERRIDE_VAR) {
+        return latest_from_override(&value.to_string_lossy(), ProgramKey::Agy);
+    }
+    let Some(platform) = agy_platform(std::env::consts::OS, std::env::consts::ARCH) else {
+        return Ok(None);
+    };
+    let url = format!("{AGY_MANIFEST_BASE}/{platform}.json");
+    let options = RunOptions {
+        timeout: LATEST_TIMEOUT,
+        limit: LATEST_OUTPUT_LIMIT,
+        cwd: None,
+    };
+    let result = run_bounded(Path::new("curl"), &["-fsS", "--max-time", "10", &url], &options).await;
+    if let Some(error) = result.error {
+        return Err(DhError::msg(error));
+    }
+    if result.timed_out {
+        return Err(DhError::msg("curl timed out"));
+    }
+    if result.exit_code != Some(0) {
+        return Err(DhError::msg(match first_line(&result.output) {
+            "" => "curl failed".to_owned(),
+            line => line.to_owned(),
+        }));
+    }
+    agy_manifest_version(&result.output)
+        .map(Some)
+        .ok_or_else(|| DhError::msg("Antigravity's release manifest has no version"))
+}
+
 /// TS: agentVersionCheck.ts InstalledVersion.
 #[skip_serializing_none]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,9 +456,19 @@ pub struct AgentVersionChecker {
     inner: Rc<CheckerInner>,
 }
 
-/// The default lookup (TS `lookup = npmLatest`).
+/// The default lookup (TS `lookup = npmLatest`). Not in the TS: Antigravity, without an npm package, from its
+/// auto-updater's manifest ([`agy_latest`]).
 fn npm_lookup() -> LatestLookup {
-    Rc::new(|program, npm_package| async move { npm_latest(program, &npm_package).await }.boxed_local())
+    Rc::new(|program, npm_package| {
+        async move {
+            if program == ProgramKey::Agy {
+                agy_latest().await
+            } else {
+                npm_latest(program, &npm_package).await
+            }
+        }
+        .boxed_local()
+    })
 }
 
 /// `${stat.mtimeMs}:${stat.size}` of the binary's realpath, with that realpath.
@@ -535,12 +603,16 @@ impl AgentVersionChecker {
             join_all(AGENT_PROGRAMS.map(|program| {
                 let inner = Rc::clone(&inner);
                 async move {
-                    // An agent with no release feed (Antigravity) has no latest release to look up; it is unknown
-                    // without being an error.
-                    let result = match agent_spec(program).version.npm_package {
+                    // Not in the TS: Antigravity, without an npm package, is looked up from its auto-updater's
+                    // manifest (the lookup knows it); another agent without one would be unknown without an error.
+                    let package = match agent_spec(program).version.npm_package {
+                        Some(package) => Some(package.to_owned()),
+                        None => (program == ProgramKey::Agy).then(String::new),
+                    };
+                    let result = match package {
                         Some(package) => {
                             let lookup = Rc::clone(&inner.lookup);
-                            lookup(program, package.to_owned()).await
+                            lookup(program, package).await
                         }
                         None => Ok(None),
                     };
@@ -796,11 +868,30 @@ mod tests {
             .unwrap_or(0)
     }
 
+    #[test]
+    fn antigravity_s_latest_release_is_read_from_its_updater_s_manifest_for_this_platform() {
+        assert_eq!(agy_platform("macos", "aarch64"), Some("darwin_arm64"));
+        assert_eq!(agy_platform("macos", "x86_64"), Some("darwin_amd64"));
+        assert_eq!(agy_platform("linux", "x86_64"), Some("linux_amd64"));
+        assert_eq!(agy_platform("linux", "aarch64"), Some("linux_arm64"));
+        assert_eq!(agy_platform("freebsd", "x86_64"), None);
+        // The manifest as the updater serves it.
+        let manifest = r#"{
+  "version": "1.5.20",
+  "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/darwin-arm/cli_mac_arm64.tar.gz",
+  "sha512": "06e8"
+}"#;
+        assert_eq!(agy_manifest_version(manifest).as_deref(), Some("1.5.20"));
+        assert_eq!(agy_manifest_version(r#"{"url": "x"}"#), None);
+        assert_eq!(agy_manifest_version("<html>Not found</html>"), None);
+    }
+
     fn fixed_lookup(versions: &'static [(ProgramKey, &'static str)], count: Rc<Cell<usize>>) -> LatestLookup {
         Rc::new(move |program, package| {
             count.set(count.get() + 1);
             async move {
-                assert_eq!(Some(package.as_str()), agent_spec(program).version.npm_package);
+                // Antigravity, without an npm package, is asked with an empty one.
+                assert_eq!(package.as_str(), agent_spec(program).version.npm_package.unwrap_or(""));
                 match versions.iter().find(|(key, _)| *key == program) {
                     Some((_, version)) => Ok(Some((*version).to_owned())),
                     None => Err(DhError::msg("offline")),
@@ -872,7 +963,11 @@ mod tests {
     fn refresh_latest_runs_once_at_a_time_and_only_when_due() {
         let count = Rc::new(Cell::new(0));
         let lookup = fixed_lookup(
-            &[(ProgramKey::Claude, "2.0.0"), (ProgramKey::Pi, "1.0.0")],
+            &[
+                (ProgramKey::Claude, "2.0.0"),
+                (ProgramKey::Pi, "1.0.0"),
+                (ProgramKey::Agy, "1.5.20"),
+            ],
             Rc::clone(&count),
         );
         let dir = tempfile::tempdir().expect("tempdir");
@@ -883,22 +978,21 @@ mod tests {
             let second = checker.refresh_latest(true);
             assert!(first.ptr_eq(&second), "one run at a time");
             first.await;
-            // Antigravity has no release feed: never looked up.
-            assert_eq!(count.get(), 3);
+            // Every agent is looked up, Antigravity too (from its auto-updater's manifest).
+            assert_eq!(count.get(), 4);
             checker.refresh_latest(false).await;
-            assert_eq!(count.get(), 3, "fresh results are kept");
+            assert_eq!(count.get(), 4, "fresh results are kept");
             checker.refresh_latest(true).await;
-            assert_eq!(count.get(), 6);
+            assert_eq!(count.get(), 8);
             let versions = checker.snapshot::<SessionRecord>(&[]).await;
             assert_eq!(versions.claude.latest.as_deref(), Some("2.0.0"));
             assert_eq!(versions.pi.latest.as_deref(), Some("1.0.0"));
             assert_eq!(versions.codex.latest, None);
             assert_eq!(versions.codex.error.as_deref(), Some("latest unknown: offline"));
             assert_eq!(versions.claude.error, None);
-            // Unknown without an error, but checked (the refresh still counts as done).
             assert_eq!(
                 (versions.agy.latest.as_deref(), versions.agy.error.as_deref()),
-                (None, None)
+                (Some("1.5.20"), None)
             );
             assert!(versions.agy.checked_at.is_some());
             assert!(

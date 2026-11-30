@@ -6,6 +6,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 
 ### Added
 
+- **Antigravity's latest version**: the Agents screen (`G`) shows Antigravity's latest release, read from the manifest its own auto-updater reads (one plain request with each version check, nothing about you), instead of always *latest unknown*. Needs a daemon restart.
 - **Auto-archive**: the daemon archives exited sessions marked done or whose worktree is merged once they have been untouched for a week (checked at start and every five minutes; `A` brings one back, and unarchiving starts its week again). **Auto-archive** in Settings (`C`) sets the days, or turns it off. Needs a daemon restart. See [Organizing and inspecting sessions](docs/features.md#organizing-and-inspecting-sessions).
 - **A Done view**: `f d` lists the finished sessions (exited and done or merged, not archived yet), what the active view leaves out.
 - **Do it to the sub-sessions too**: after `space`, `A`, `backspace` or a stop on a session with sub-sessions, the status line offers `y` to do the same to every sub-session it would change (a stop keeps their worktrees). See [Merging and done](docs/features.md#merging-and-done).

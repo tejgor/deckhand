@@ -643,11 +643,11 @@ After a daemon crash, sessions are marked interrupted and keep their conversatio
 `G` opens the Agents screen (full width, like Settings). It has one row per agent with:
 
 - its installed version (`<agent> --version`, found on the daemon's PATH, the one sessions launch with);
-- its latest release (the npm `latest` dist-tag of `@anthropic-ai/claude-code`, `@openai/codex` and `@earendil-works/pi-coding-agent`). Antigravity has no public release feed, so its latest is always unknown; it updates itself in the background when it starts;
+- its latest release (the npm `latest` dist-tag of `@anthropic-ai/claude-code`, `@openai/codex` and `@earendil-works/pi-coding-agent`). Antigravity has no npm package: its latest is the `version` in the manifest its own auto-updater reads for this platform (`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json`, e.g. `darwin_arm64`), one plain request with curl's own User-Agent and nothing about you. It is not a documented API, so if it moves the latest is unknown again. Antigravity also updates itself in the background when it starts;
 - a status (`up to date`, `update available`, `not installed`, `latest unknown`);
 - how many running sessions use an older version.
 
-Opening it looks the latest releases up again, up to about 10 s each; `R` repeats that. The daemon also checks in the background when it starts and at most every 6 hours. Offline, or without npm, the latest is just unknown: there is no error.
+Opening it looks the latest releases up again, up to about 10 s each; `R` repeats that. The daemon also checks in the background when it starts and at most every 6 hours. Offline, or without npm (or curl, for Antigravity), the latest is just unknown: there is no error.
 
 `enter` runs the selected agent's own updater, non-interactively (stdin closed, the daemon's environment, at most 5 minutes): `claude update`, `codex update`, `pi update --self` (Pi itself, not its packages) or `agy update`. If the agent has running sessions, you are asked first. The details box shows the running state, then the new version or the updater's exit code and the last lines of its output. Leaving the screen does not stop it, and the footer says when it finished. Only one update per agent runs at a time. Agents that are not installed are left to `deckhand setup`. `esc` (or `h`) goes back. A failed update says so in the status line wherever you are, and `G` shows its output.
 
