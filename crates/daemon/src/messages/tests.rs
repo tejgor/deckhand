@@ -1180,11 +1180,12 @@ fn text_typed_then_backspaced_to_empty_releases_the_queue() {
     let _home = Home::set(dir.path());
     local(async {
         let daemon = daemon_in(dir.path());
-        let (b, mut fake) = typed_into(&daemon, &screen_with("fix"), &["fix"]).await;
+        // Long enough to find on the screen: shorter text would be released once the limit passes.
+        let (b, mut fake) = typed_into(&daemon, &screen_with("fix it"), &["fix it"]).await;
         let id = send_ok(&daemon, send("b", "Hello", None, None)).await.message.id;
         fake.nothing_typed().await;
         assert_eq!(kind_of(&daemon, &id), Some(HeldReasonKind::UnsentText));
-        daemon.messages_on_input("b", "\x7f\x7f\x7f");
+        daemon.messages_on_input("b", "\x7f\x7f\x7f\x7f\x7f\x7f");
         b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
         daemon.pump_messages("b");
         assert!(fake.delivered().await.ends_with("\nHello"));
