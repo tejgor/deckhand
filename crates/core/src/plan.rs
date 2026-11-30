@@ -866,6 +866,17 @@ pub fn created_placement(session: &SessionRecord) -> String {
 /// What the orchestrator is told once the user approved its plan `outcome.plan_id` and creating it is done: a line
 /// per session (`path` names it, `parent / child`) and parked line created, and, when creation stopped, where and why.
 pub fn approved_text(outcome: &PlanOutcome, path: impl Fn(&SessionRecord) -> String) -> String {
+    outcome_text(outcome, path, "The user approved your plan")
+}
+
+/// Not in the TS: what `deckhand plan apply` prints once it created a plan nobody had to answer (the user agreed it
+/// in the conversation): the same lines as [`approved_text`].
+pub fn applied_text(outcome: &PlanOutcome, path: impl Fn(&SessionRecord) -> String) -> String {
+    outcome_text(outcome, path, "Created your plan")
+}
+
+/// [`approved_text`] and [`applied_text`], after `lead` (`The user approved your plan`).
+fn outcome_text(outcome: &PlanOutcome, path: impl Fn(&SessionRecord) -> String, lead: &str) -> String {
     let id = &outcome.plan_id;
     let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let made = format!(
@@ -880,16 +891,14 @@ pub fn approved_text(outcome: &PlanOutcome, path: impl Fn(&SessionRecord) -> Str
                 Some(key) => format!("{} ({key})", failed.title),
                 None => format!("the task {}", failed.title),
             };
-            lines.push(format!(
-                "[The user approved your plan {id}, but creating it stopped at {at}]"
-            ));
+            lines.push(format!("[{lead} {id}, but creating it stopped at {at}]"));
             lines.push(format!("Why: {}", failed.error));
             lines.push(format!(
                 "Created before that, and kept (nothing is rolled back): {made}:"
             ));
         }
         _ => {
-            lines.push(format!("[The user approved your plan {id}]"));
+            lines.push(format!("[{lead} {id}]"));
             lines.push(format!(
                 "Created {made}; each session got its brief as its first message:"
             ));
@@ -1472,6 +1481,11 @@ mod tests {
              3c4d5e6f  Login UI  (its parent's worktree · claude)\n\
              4d5e6f70  Setup  (a new worktree being created · claude)\n\
              ab12cd34  ☐ Remove legacy endpoint  (parked under your idea)"
+        );
+        // Created without asking (agreed in the conversation): the same lines, led by what happened.
+        assert!(
+            applied_text(&outcome, path)
+                .starts_with("[Created your plan 3f2a1c9b]\nCreated 4 sessions and 1 task; each session got its brief")
         );
         // Stopped midway: where and why, what was kept.
         outcome.status = PlanStatus::Failed;

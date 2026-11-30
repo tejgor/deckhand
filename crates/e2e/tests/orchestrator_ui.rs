@@ -69,6 +69,13 @@ fn wait_attached(ui: &Ui, title: &str) -> String {
 #[test]
 fn an_orchestrators_plan_can_be_put_aside_and_brought_back_and_the_orchestrator_hears_the_answer() {
     let sandbox = Sandbox::new("plan-ui");
+    // This test answers the plan in Deckhand: confirming plans is a setting (a plan is otherwise created at once).
+    fs::create_dir_all(sandbox.dev_home()).expect("dev home");
+    fs::write(
+        sandbox.dev_home().join("config.json"),
+        r#"{"plan_confirmation": "always"}"#,
+    )
+    .expect("config.json");
     // The fake agents note who they are (the identity their `deckhand` commands act with) in `ids/<session ID>`.
     let ids = sandbox.root().join("ids");
     fs::create_dir_all(&ids).expect("ids dir");

@@ -30,6 +30,7 @@ use deckhand_protocol::data::{
     CandidateConfigured, CandidateKind, CandidateSuggestion, ConfigTargetKind, ConfigTargets, JsNumber,
     ProjectConfigDocument, SaveTrust, SettingsInfo, StringOrBool, WorktreeCandidate, WorktreeCandidates,
 };
+use deckhand_protocol::records::PlanConfirmation;
 use deckhand_protocol::{AppConfig, Ordered};
 use deckhand_sys::notify;
 use deckhand_sys::storage::patch_app_config;
@@ -536,6 +537,44 @@ impl SettingsFlow {
         });
     }
 
+    /// Not in the TS: saves the Plan confirmation (`plan_confirmation` in config.json), which the daemon reads at
+    /// each plan.
+    pub fn save_plan_confirmation(
+        &mut self,
+        label: &str,
+        choice: &str,
+        value: PlanConfirmation,
+        props: &SettingsFlowProps<'_>,
+        cx: &mut FlowCx<App, Self>,
+    ) {
+        cx.set_busy(true);
+        let patch = AppConfig {
+            plan_confirmation: Some(value),
+            ..AppConfig::default()
+        };
+        let client = props.client.cloned();
+        let cwd = self.cwd.clone();
+        let label = label.to_owned();
+        let choice = choice.to_owned();
+        cx.spawn(
+            patch_app_config(patch),
+            move |flow: &mut SettingsFlow, result, cx| match result {
+                Ok(_) => {
+                    cx.set_busy(false);
+                    flow.notice = None;
+                    let after: LoadAfter = Box::new(move |_flow, _next, cx| {
+                        cx.set_status(Some(format!("{label} {choice} (global) · applies to the next plan")));
+                    });
+                    flow.load_with(client.as_ref(), &cwd, Some(after), false, cx);
+                }
+                Err(error) => {
+                    cx.set_busy(false);
+                    flow.notice = notice(format!("{label} was not saved: {}", error_message(&error)), true);
+                }
+            },
+        );
+    }
+
     /// Not in the TS: saves the Auto-archive days (`auto_archive_days` in config.json; 0 turns it off), which the daemon
     /// applies with its next check (within five minutes).
     pub fn save_auto_archive(
@@ -1003,6 +1042,19 @@ impl SettingsFlow {
                     && let Ok(days) = text.parse::<f64>()
                 {
                     self.save_auto_archive(label, days, props, cx);
+                }
+                return;
+            }
+            if id == SettingId::PlanConfirmation {
+                let known = match &option.value {
+                    Some(StringOrBool::String(text)) => PlanConfirmation::ALL
+                        .iter()
+                        .copied()
+                        .find(|known| known.as_str() == text),
+                    _ => None,
+                };
+                if let Some(value) = known {
+                    self.save_plan_confirmation(label, &option.label, value, props, cx);
                 }
                 return;
             }
@@ -1841,6 +1893,8 @@ impl SettingsFlow {
                     "Enter picks a speed"
                 } else if def.id == SettingId::AutoArchive {
                     "Enter picks the days (off turns it off)"
+                } else if def.id == SettingId::PlanConfirmation {
+                    "Enter picks when plans wait for you"
                 } else {
                     "Enter switches it on or off"
                 };

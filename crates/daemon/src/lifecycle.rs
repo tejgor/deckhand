@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::agents::AGENT_VERSIONS_TICK;
 use crate::daemon::Daemon;
-use crate::merge::MERGE_DETECT_INTERVAL;
+use crate::merge::{MERGE_DETECT_INTERVAL, MERGE_TARGET_POLL};
 
 /// TS cleanup: how long a session worker gets to exit after `kill` before SIGKILL (process.exit follows cleanup, so
 /// the fallback must not be deferred).
@@ -300,6 +300,14 @@ impl Daemon {
             }
         });
         self.merge.borrow_mut().timer = Some(timer);
+        // Not in the TS: a merge into a branch merges land in is found within seconds, not at the next interval.
+        let weak = self.downgrade();
+        let poll = Interval::every(MERGE_TARGET_POLL, move || {
+            if let Some(daemon) = weak.upgrade() {
+                drop(spawn(async move { daemon.watch_merge_targets().await }));
+            }
+        });
+        self.merge.borrow_mut().target_poll = Some(poll);
         Ok(())
     }
 
@@ -488,6 +496,10 @@ impl Daemon {
         let merge_timer = self.merge.borrow_mut().timer.take();
         if let Some(mut timer) = merge_timer {
             timer.clear();
+        }
+        let target_poll = self.merge.borrow_mut().target_poll.take();
+        if let Some(mut poll) = target_poll {
+            poll.clear();
         }
         let notes = self.notes_tasks.borrow().notes.clone();
         if let Some(notes) = notes {

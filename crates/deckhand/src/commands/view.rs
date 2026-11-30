@@ -324,9 +324,13 @@ pub fn started(session: &SessionRecord, prompt: Option<bool>) -> String {
     )
 }
 
-/// `deckhand plan apply`: the plan waits for its answer in Deckhand. From the orchestrator (`caller`): it is told
-/// the answer in a message, so it ends its turn; by hand, you answer it.
+/// `deckhand plan apply`: not in the TS: the plan created at once, what was created; else it waits for its answer in
+/// Deckhand. From the orchestrator (`caller`): it is told the answer in a message, so it ends its turn; by hand, you
+/// answer it.
 pub fn plan_waiting(waiting: &PlanWaiting, caller: bool) -> String {
+    if let Some(created) = waiting.created.as_ref() {
+        return deckhand_core::plan::applied_text(created, |session| session_path(session).to_owned());
+    }
     let id = &waiting.plan_id;
     if caller {
         format!(
@@ -585,6 +589,19 @@ mod tests {
             plan_waiting(&waiting, false),
             "Plan 3f2a1c9b (2 sessions, 1 task) is waiting for your answer in Deckhand: open it in this repository \
              (enter creates it, x x cancels it)."
+        );
+        // Created at once (nothing asked to confirm it): what was created, nothing waits.
+        let applied: PlanWaiting = serde_json::from_value(json!({
+            "planId": "3f2a1c9b",
+            "summary": {"sessions": [], "tasks": [], "counts": "1 task"},
+            "created": {"planId": "3f2a1c9b", "status": "created", "sessions": [],
+                "tasks": [{"id": "ab12cd34", "title": "Remove legacy endpoint"}]},
+        }))
+        .expect("a plan created");
+        assert_eq!(
+            plan_waiting(&applied, true),
+            "[Created your plan 3f2a1c9b]\nCreated 0 sessions and 1 task; each session got its brief as its first \
+             message:\nab12cd34  ☐ Remove legacy endpoint  (parked under your idea)"
         );
     }
 

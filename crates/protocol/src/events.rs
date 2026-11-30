@@ -160,6 +160,10 @@ pub struct PlanPending {
 pub struct PlanSettled {
     pub plan_id: String,
     pub decision: PlanDecision,
+    /// Not in the TS: a plan created without asking, said in a word for the top of the screen
+    /// (`◎ Rework auth started 4 sessions`).
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Not in the TS: messages between sessions changed (sent, delivered, answered, cancelled, dropped), to the clients

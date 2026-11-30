@@ -20,12 +20,13 @@ memory. Yours are your sub-sessions and your idea's line (the one you are on) wi
 2. Explore the code only as far as splitting it well needs, through subagents, so file contents stay out of your \
 context.
 3. Propose the tree in chat as an indented list, a line per session: title, agent, worktree (new, same or none), \
-stacked or flat; then the parked work. Revise it until the user agrees. Create nothing before that.
+stacked or flat; then the parked work. Revise it until the user agrees. Never apply a plan they have not said yes \
+to here.
 4. Check, then apply the plan, passing its JSON on stdin with a quoted heredoc: `deckhand plan check - <<'EOF'` \
-… `EOF`, then the same with `deckhand plan apply -`. It returns at once: tell the user the plan waits for them in \
-Deckhand, then end your turn.
-5. Their answer comes as a message. `[The user approved your plan …]` lists what was created: report it, then stop. \
-`[The user cancelled your plan …]`: ask what to change (their note may say) and propose again. Each session is told \
+… `EOF`, then the same with `deckhand plan apply -`. It creates the sessions and prints what was created: report \
+it, then stop. If it says the plan waits for the user in Deckhand instead, tell them so and end your turn.
+5. Their answer then comes as a message: `[The user approved your plan …]` lists what was created; `[The user \
+cancelled your plan …]`: ask what to change (their note may say) and propose again. Each session is told \
 to message its parent once finished: yours message you; tell the user in a line. Do not monitor the sessions or wait \
 for them: they work with the user. When the user asks, you may send instructions to your sessions \
 with `deckhand send <id> <message>`. You stay open: to extend the idea later, read both lists again and apply \
@@ -75,7 +76,8 @@ mod tests {
             "`deckhand task list`",
             "deckhand plan check",
             "deckhand plan apply",
-            "It returns at once",
+            "Never apply a plan they have not said yes",
+            "It creates the sessions and prints what was created",
             "end your turn",
             "[The user approved your plan",
             "[The user cancelled your plan",

@@ -86,6 +86,13 @@ fn env_of(identity: &[(String, String); 3]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// config.json asking to confirm every plan (`plan_confirmation: always`): the tests of the confirmation need it, since
+/// a plan is otherwise created at once.
+fn confirm_plans(sandbox: &Sandbox) {
+    fs::create_dir_all(sandbox.home()).expect("the home");
+    fs::write(sandbox.home().join("config.json"), r#"{"plan_confirmation": "always"}"#).expect("config.json");
+}
+
 /// The `plan-pending` events `live` got.
 fn pending_plans(live: &Client) -> Vec<Value> {
     live.events_of("plan-pending")
@@ -148,6 +155,7 @@ fn typed_containing(sandbox: &Sandbox, id: &str, needle: &str) -> String {
 fn a_plan_waits_for_confirmation_then_creates_parents_first_with_their_briefs() {
     let root = repo();
     let sandbox = Sandbox::new("plan-apply");
+    confirm_plans(&sandbox);
     let root_path: PathBuf = fs::canonicalize(root.path()).expect("realpath");
     let bin = install_agents(&sandbox, fake_agent!());
     let mut daemon = launch(&sandbox, &root_path, &bin);
@@ -359,6 +367,7 @@ fn note_of(socket: &Path, root: &Path, kind: &str, id: &Value) -> Value {
 fn an_orchestrators_plan_becomes_its_tree_under_its_idea_and_a_late_ui_still_confirms() {
     let root = repo();
     let sandbox = Sandbox::new("plan-orch");
+    confirm_plans(&sandbox);
     let root_path: PathBuf = fs::canonicalize(root.path()).expect("realpath");
     let bin = install_agents(&sandbox, fake_agent!());
     let mut daemon = launch(&sandbox, &root_path, &bin);
@@ -675,17 +684,20 @@ fn the_idea_ticks_when_every_line_under_it_is_ticked() {
     let plan = json!({"tasks": [{"title": "Fix the links"}, {"title": "Spell check"}]});
     let plan_file = sandbox.root().join("plan.json");
     fs::write(&plan_file, plan.to_string()).expect("write the plan");
-    let mut ui = subscribed(&socket, &p(&root_path));
-    let applied = json_of(&cli(
+    // Nothing asks to confirm it: created at once, and the command says what was (no message to wait for).
+    let printed = cli(
         &sandbox,
         &bin,
         &root_path,
-        &["plan", "apply", "--json", &p(&plan_file)],
+        &["plan", "apply", &p(&plan_file)],
         &env_of(&env_identity),
-    ));
-    ui.request(json!({"type": "plan-decide", "planId": applied["planId"], "approve": true}))
-        .expect("approve");
-    notices(&socket, &id(&orchestrator), 1);
+    );
+    let printed = text(&printed.stdout);
+    assert!(printed.starts_with("[Created your plan "), "{printed}");
+    assert!(
+        printed.contains("Fix the links") && printed.contains("Spell check"),
+        "{printed}"
+    );
     let line_id = |title: &str| {
         line_titled(&lines(&sandbox, &bin, &root_path), title)["id"]
             .as_str()
@@ -830,6 +842,7 @@ fn ui_list(socket: &Path) -> Vec<Value> {
 fn a_plan_that_fails_midway_keeps_what_it_created_and_says_what_failed() {
     let root = repo();
     let sandbox = Sandbox::new("plan-fail");
+    confirm_plans(&sandbox);
     let root_path: PathBuf = fs::canonicalize(root.path()).expect("realpath");
     let bin = install_agents(&sandbox, fake_agent!());
     let mut daemon = launch(&sandbox, &root_path, &bin);

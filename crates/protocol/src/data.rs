@@ -1559,12 +1559,16 @@ pub struct PendingPlan {
 }
 
 /// `plan-apply`'s answer: the plan waits for the user's answer in Deckhand; the orchestrator is told it in a message.
+/// Not in the TS: unless the user asked to confirm plans (`plan_confirmation`), it is created at once and `created`
+/// says what was (an older daemon never sets it: the plan waits).
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanWaiting {
     pub plan_id: String,
     pub summary: PlanSummary,
+    #[serde(default)]
+    pub created: Option<PlanOutcome>,
 }
 
 /// A task a plan added to the backlog.

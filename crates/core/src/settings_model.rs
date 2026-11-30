@@ -56,6 +56,9 @@ pub enum SettingId {
     /// Not in the TS: `auto_archive_days` (after how long done or merged sessions are archived by themselves).
     #[serde(rename = "autoArchive")]
     AutoArchive,
+    /// Not in the TS: `plan_confirmation` (whether an orchestrator's plan waits for your answer in Deckhand).
+    #[serde(rename = "planConfirmation")]
+    PlanConfirmation,
 }
 
 impl SettingId {
@@ -76,6 +79,7 @@ impl SettingId {
             SettingId::ScrollSpeed => "scrollSpeed",
             SettingId::UpdateCheck => "updateCheck",
             SettingId::AutoArchive => "autoArchive",
+            SettingId::PlanConfirmation => "planConfirmation",
         }
     }
 }
@@ -127,7 +131,7 @@ const fn def(id: SettingId, label: &'static str, section: SettingSection, contro
 }
 
 /// TS: settingsModel.ts SETTINGS (screen order).
-pub const SETTINGS: [SettingDef; 14] = [
+pub const SETTINGS: [SettingDef; 15] = [
     def(
         SettingId::DefaultAgent,
         "Default agent",
@@ -212,6 +216,15 @@ pub const SETTINGS: [SettingDef; 14] = [
     SettingDef {
         global_only: true,
         ..def(
+            SettingId::PlanConfirmation,
+            "Plan confirmation",
+            SettingSection::Agents,
+            SettingControl::Choice,
+        )
+    },
+    SettingDef {
+        global_only: true,
+        ..def(
             SettingId::UpdateCheck,
             "Update check",
             SettingSection::Deckhand,
@@ -231,13 +244,53 @@ pub const SETTINGS: [SettingDef; 14] = [
 
 /// TS: settingsModel.ts APP_FLAG (the config.json key of a global-only setting; Scroll speed, not in the TS, is a
 /// number, not a flag).
-pub const APP_FLAG: [(SettingId, &str); 5] = [
+pub const APP_FLAG: [(SettingId, &str); 6] = [
     (SettingId::AgentHooks, "agent_hooks"),
     (SettingId::Notifications, "notifications"),
     (SettingId::ScrollSpeed, "scroll_speed"),
     (SettingId::UpdateCheck, "update_check"),
     (SettingId::AutoArchive, "auto_archive_days"),
+    (SettingId::PlanConfirmation, "plan_confirmation"),
 ];
+
+/// Not in the TS: the Plan confirmation row's choices, as (`plan_confirmation`, label, what it does).
+pub const PLAN_CONFIRMATION_CHOICES: [(&str, &str, &str); 3] = [
+    (
+        "off",
+        "off",
+        "the orchestrator creates a plan once you agree to it in its chat",
+    ),
+    (
+        "large",
+        "large plans",
+        "a plan of more than 6 sessions waits for your answer in Deckhand",
+    ),
+    ("always", "always", "every plan waits for your answer in Deckhand"),
+];
+
+/// Not in the TS: `plan_confirmation` as config.json stores it (a known value), read from the global file's text.
+fn stored_plan_confirmation(info: &SettingsInfo) -> Option<&'static str> {
+    let raw = &info.targets.global.as_ref()?.raw;
+    let stored = serde_json::from_str::<Value>(raw)
+        .ok()?
+        .get("plan_confirmation")?
+        .as_str()?
+        .to_owned();
+    PLAN_CONFIRMATION_CHOICES
+        .iter()
+        .find(|(value, _, _)| *value == stored)
+        .map(|(value, _, _)| *value)
+}
+
+/// Not in the TS: the Plan confirmation in effect (`off` unless set) and its label.
+fn plan_confirmation(info: &SettingsInfo) -> (&'static str, &'static str, &'static str) {
+    let value = stored_plan_confirmation(info).unwrap_or("off");
+    PLAN_CONFIRMATION_CHOICES
+        .iter()
+        .copied()
+        .find(|(known, _, _)| *known == value)
+        .unwrap_or(PLAN_CONFIRMATION_CHOICES[0])
+}
 
 /// Not in the TS: the Auto-archive row's choices, as (days, what it does); 0 turns it off.
 pub const AUTO_ARCHIVE_CHOICES: [(f64, &str); 5] = [
@@ -627,6 +680,24 @@ pub fn settings_grid(info: &SettingsInfo) -> Vec<GridRow> {
     SETTINGS
         .iter()
         .map(|def| {
+            if def.id == SettingId::PlanConfirmation {
+                let set = stored_plan_confirmation(info).is_some();
+                return GridRow {
+                    def: *def,
+                    cells: GridCells {
+                        global: GridCell {
+                            text: plan_confirmation(info).1.to_owned(),
+                            set,
+                            effective: true,
+                            built_in: (!set).then_some(true),
+                            ..GridCell::default()
+                        },
+                        repository: global_only_cell(),
+                    },
+                    note: None,
+                    warn: None,
+                };
+            }
             if def.id == SettingId::AutoArchive {
                 let set = stored_auto_archive_days(info).is_some();
                 return GridRow {
@@ -852,6 +923,14 @@ pub fn cell_detail(info: &SettingsInfo, row: &GridRow, column: ConfigTargetKind)
             ConfigTargetKind::Repository => base(String::from("global only: it is about your machine, not the repo")),
             ConfigTargetKind::Global if id == SettingId::ScrollSpeed => base(scroll_speed_detail(info)),
             ConfigTargetKind::Global if id == SettingId::AutoArchive => base(auto_archive_detail(info)),
+            ConfigTargetKind::Global if id == SettingId::PlanConfirmation => {
+                let (_, _, what) = plan_confirmation(info);
+                base(if stored_plan_confirmation(info).is_some() {
+                    what.to_owned()
+                } else {
+                    format!("Not set: {what}")
+                })
+            }
             ConfigTargetKind::Global => base(app_flag_detail(info, id).to_owned()),
         };
     }
@@ -1113,6 +1192,10 @@ pub fn choice_options(info: &SettingsInfo, id: SettingId, target: ConfigTargetKi
             option("on", flag(true), Some("look for a new Deckhand release once a day")),
             option("off", flag(false), Some("deckhand update still looks when you run it")),
         ],
+        SettingId::PlanConfirmation => PLAN_CONFIRMATION_CHOICES
+            .iter()
+            .map(|(value, label, detail)| option(label, text(value), Some(detail)))
+            .collect(),
         SettingId::AutoArchive => AUTO_ARCHIVE_CHOICES
             .iter()
             .map(|(days, detail)| option(&auto_archive_text(*days), text(&days.to_string()), Some(detail)))
@@ -1230,6 +1313,14 @@ pub fn current_choice(
     options: &[ChoiceOption],
 ) -> CurrentChoice {
     let position = |found: &dyn Fn(&ChoiceOption) -> bool| options.iter().position(found);
+    if id == SettingId::PlanConfirmation {
+        let current = Some(StringOrBool::String(plan_confirmation(info).0.to_owned()));
+        let index = position(&|option| option.value == current);
+        return CurrentChoice {
+            index,
+            current: stored_plan_confirmation(info).and(index),
+        };
+    }
     if id == SettingId::AutoArchive {
         let current = Some(StringOrBool::String(auto_archive_days(info).to_string()));
         let index = position(&|option| option.value == current);
@@ -1294,6 +1385,16 @@ pub fn choice_change(
     option: &ChoiceOption,
 ) -> Option<SettingChange> {
     let value = option.value.as_ref().map(or_bool_value);
+    if id == SettingId::PlanConfirmation {
+        let Some(StringOrBool::String(text)) = &option.value else {
+            return None;
+        };
+        let unchanged = stored_plan_confirmation(info) == Some(text.as_str());
+        return (!unchanged).then(|| SettingChange {
+            path: vec![String::from("plan_confirmation")],
+            value: Some(Value::String(text.clone())),
+        });
+    }
     if id == SettingId::AutoArchive {
         let Some(StringOrBool::String(text)) = &option.value else {
             return None;
@@ -2235,6 +2336,7 @@ fn built_in_detail(id: SettingId) -> &'static str {
         SettingId::ScrollSpeed => "Not set: 1, each wheel event as your terminal sends it.",
         SettingId::UpdateCheck => "Off: Deckhand doesn't look for new releases (deckhand update still does).",
         SettingId::AutoArchive => "Not set: done or merged sessions are archived after a week untouched.",
+        SettingId::PlanConfirmation => "Not set: the orchestrator creates a plan once you agree to it in its chat.",
     }
 }
 
@@ -2849,6 +2951,7 @@ mod tests {
                 "Agents/Agent signals",
                 "Agents/Notifications",
                 "Agents/Scroll speed",
+                "Agents/Plan confirmation",
                 "Deckhand/Update check",
                 "Deckhand/Auto-archive",
             ]
@@ -3092,6 +3195,46 @@ mod tests {
                 .starts_with("Off: Deckhand doesn't look")
         );
         assert_eq!(choice_change(&off, UpdateCheck, Global, &options[1]), None);
+    }
+
+    // Not in the TS: Plan confirmation is global only: off unless set, then large plans or always.
+    #[test]
+    fn plan_confirmation_row() {
+        use SettingId::PlanConfirmation;
+        let unset = settings_info(Some(REPO), Some(global()), false, None);
+        let cell = row(&unset, PlanConfirmation).cells.global;
+        assert_eq!(
+            (cell.text.as_str(), cell.set, cell.built_in),
+            ("off", false, Some(true))
+        );
+        assert!(
+            detail(&unset, PlanConfirmation, Global)
+                .relation
+                .starts_with("Not set: the orchestrator creates a plan")
+        );
+        let options = choice_options(&unset, PlanConfirmation, Global);
+        let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(labels, ["off", "large plans", "always"]);
+        assert_eq!(
+            choice_change(&unset, PlanConfirmation, Global, &options[2]),
+            Some(SettingChange {
+                path: vec![String::from("plan_confirmation")],
+                value: Some(json!("always")),
+            })
+        );
+        let large = settings_info(
+            Some(REPO),
+            Some(with(global(), "plan_confirmation", json!("large"))),
+            false,
+            None,
+        );
+        let cell = row(&large, PlanConfirmation).cells.global;
+        assert_eq!((cell.text.as_str(), cell.set), ("large plans", true));
+        assert_eq!(
+            current_choice(&large, PlanConfirmation, Global, &options).current,
+            Some(1)
+        );
+        assert_eq!(choice_change(&large, PlanConfirmation, Global, &options[1]), None);
     }
 
     // Not in the TS: Auto-archive is a global-only number of days, a week unless set, 0 for off.

@@ -104,7 +104,14 @@ pub struct PlanState {
     pub reattach: Option<UiExitResult>,
     /// Forgets `reattach` when no plan came to ask about ([`REATTACH_WAIT`]).
     pub reattach_timer: Option<Timer>,
+    /// Not in the TS: a plan created without asking, said at the top of the screen for [`CREATED_NOTE_FOR`]
+    /// (`◎ Rework auth started 4 sessions`).
+    pub created_note: Option<String>,
+    pub created_note_timer: Option<Timer>,
 }
+
+/// Not in the TS: how long the top of the screen says a plan was created.
+pub const CREATED_NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(8);
 
 fn parked(plan: &PendingPlan) -> bool {
     plan.parked == Some(true)
@@ -186,6 +193,15 @@ pub fn plan_pending(app: &mut App, plan: PendingPlan) {
 /// `plan-settled`: the plan is no longer waiting (answered by any Deckhand, or its orchestrator ended). The dialog
 /// moves on.
 pub fn plan_settled(app: &mut App, settled: &PlanSettled) {
+    // Not in the TS: created without asking: said at the top of the screen for a moment.
+    if let Some(note) = settled.note.clone().filter(|note| !note.is_empty()) {
+        app.plans.created_note = Some(note.clone());
+        app.plans.created_note_timer = Some(app.dispatch().after(CREATED_NOTE_FOR, move |app: &mut App| {
+            if app.plans.created_note.as_deref() == Some(note.as_str()) {
+                app.plans.created_note = None;
+            }
+        }));
+    }
     if shown_id(app).as_deref() == Some(settled.plan_id.as_str()) {
         close_shown(app, Some(settled.decision));
         return;
@@ -790,6 +806,7 @@ mod tests {
         PlanSettled {
             plan_id: id.to_owned(),
             decision,
+            note: None,
         }
     }
 
@@ -828,6 +845,31 @@ mod tests {
 
     fn header(app: &App) -> String {
         row_text(&header_rows(app)[0])
+    }
+
+    #[test]
+    fn a_plan_created_without_asking_is_said_at_the_top_for_a_moment() {
+        local(async {
+            let (mut app, _rx) = app(AppProps::default());
+            plan_pending(&mut app, pending("p1", 0));
+            assert_eq!(shown(&app), Some("p1"));
+            // Another plan, created at once: said at the top; the one you are answering stays.
+            plan_settled(
+                &mut app,
+                &PlanSettled {
+                    plan_id: "p2".to_owned(),
+                    decision: PlanDecision::Approved,
+                    note: Some("◎ Rework auth started 4 sessions".to_owned()),
+                },
+            );
+            assert!(
+                header(&app).contains("◎ Rework auth started 4 sessions"),
+                "{}",
+                header(&app)
+            );
+            assert_eq!(shown(&app), Some("p1"));
+            assert!(app.plans.created_note_timer.is_some());
+        });
     }
 
     #[test]

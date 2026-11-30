@@ -91,7 +91,7 @@ Deckhand actions, for the agents in its sessions (and for you):
   reply <id> <answer>          Answer a message sent to this session
   kill <id>, remove <id>       End, or remove, a session (from inside one: only sessions under it)
   guide                        Print the guide to these commands for agents
-  plan check|apply [<file>]    Check an orchestrator plan, or create it once you confirm it in Deckhand
+  plan check|apply [<file>]    Check an orchestrator plan, or create it
   do <idea>                    Start a new orchestrator for an idea, which splits it into sessions
 Each takes --json; deckhand <command> --help describes it.
 

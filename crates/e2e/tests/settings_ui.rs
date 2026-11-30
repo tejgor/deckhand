@@ -143,6 +143,8 @@ fn settings_grid_global_and_repo_columns() {
     ui.press("k");
     ui.screen("❯ Update check");
     ui.press("k");
+    ui.screen("❯ Plan confirmation");
+    ui.press("k");
     ui.screen("❯ Scroll speed");
     ui.press("k");
     ui.screen("❯ Notifications");
@@ -211,6 +213,20 @@ fn settings_grid_global_and_repo_columns() {
     ui.press("\r");
     ui.screen("Update check off (global)");
     assert_eq!(read_json(&config)["update_check"], json!(false));
+    // Plan confirmation (not in the TS), global only: off unless set; saves plan_confirmation.
+    ui.press("k");
+    ui.screen("❯ Plan confirmation");
+    ui.screen("Not set: the orchestrator creates a plan");
+    ui.press("\r");
+    ui.screen("Plan confirmation · Global");
+    ui.screen("❯ ○ off");
+    ui.press("j");
+    ui.screen("❯ ○ large plans");
+    ui.press("j");
+    ui.screen("❯ ○ always");
+    ui.press("\r");
+    ui.screen("Plan confirmation always (global)");
+    assert_eq!(read_json(&config)["plan_confirmation"], json!("always"));
     ui.press("k");
     ui.screen("❯ Scroll speed");
     ui.screen("Not set: 1, each wheel event");

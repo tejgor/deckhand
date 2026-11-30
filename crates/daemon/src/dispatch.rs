@@ -165,6 +165,8 @@ impl Daemon {
                 reply(client, &r.request_id, self.handle_subscribe(conn, &r).await)?;
                 // Not in the TS: plans waiting for an answer in the client's repository, after its sessions.
                 self.send_pending_plans(client).await;
+                // Not in the TS: a window opening shows merges made while it was closed.
+                self.check_merges_on_open();
                 Ok(())
             }
             Request::ListWorktrees(r) => reply(client, &r.request_id, self.handle_list_worktrees(&r).await),

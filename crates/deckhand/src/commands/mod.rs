@@ -677,15 +677,14 @@ impl Cx {
             return print_json(&summary);
         }
         let mut lines = summary_lines(&summary);
-        lines.push(
-            "The plan is valid. Nothing was created: deckhand plan apply asks for confirmation in Deckhand.".into(),
-        );
+        lines.push("The plan is valid. Nothing was created: deckhand plan apply creates it.".into());
         print_line(&lines.join("\n"));
         Ok(())
     }
 
-    /// `deckhand plan apply`: returns once the plan waits for its answer in Deckhand; the orchestrator is told the
-    /// answer in a message.
+    /// `deckhand plan apply`: returns once the plan is created (and prints what was), or, when you asked to confirm
+    /// plans (`plan_confirmation`), once it waits for its answer in Deckhand; the orchestrator is then told the answer
+    /// in a message.
     async fn plan_apply(&self, source: &PlanSource) -> Result<(), DhError> {
         let plan = Self::read_plan(source)?;
         let cwd = self.plan_cwd().await?;

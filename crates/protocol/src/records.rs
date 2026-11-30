@@ -129,6 +129,8 @@ pub struct AppConfig {
     /// Not in the TS: after how many days the daemon archives an exited session marked done or whose worktree is
     /// merged, untouched since (`deckhand_core::auto_archive`); 0 turns it off, unset is the default (7).
     pub auto_archive_days: Option<JsNumber>,
+    /// Not in the TS: when an orchestrator's plan waits for your answer ([`PlanConfirmation`]; unset: off).
+    pub plan_confirmation: Option<PlanConfirmation>,
     /// Global project defaults (deckhand.json schema), kept as stored (`null` included).
     #[serde(default, deserialize_with = "crate::events::present_value")]
     pub defaults: Option<Value>,
@@ -178,6 +180,12 @@ impl AppConfig {
                 .and_then(Value::as_f64)
                 .filter(|days| days.is_finite() && *days >= 0.0)
                 .map(JsNumber),
+            plan_confirmation: raw.get("plan_confirmation").and_then(Value::as_str).and_then(|text| {
+                PlanConfirmation::ALL
+                    .iter()
+                    .copied()
+                    .find(|known| known.as_str() == text)
+            }),
             // `defaults: parsed.defaults` keeps even null.
             defaults: raw.get("defaults").cloned(),
         }
@@ -196,6 +204,17 @@ string_union!(
         Done = "done",
         Archived = "archived",
         All = "all",
+    }
+);
+
+string_union!(
+    /// Not in the TS: when an orchestrator's plan waits for your answer in Deckhand (`plan_confirmation`): never (it
+    /// is created as soon as the orchestrator applies it, the default), when it starts more than a few sessions, or
+    /// always.
+    PlanConfirmation {
+        Off = "off",
+        Large = "large",
+        Always = "always",
     }
 );
 

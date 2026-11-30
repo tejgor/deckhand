@@ -57,6 +57,24 @@ use crate::stacking::is_live_target;
 /// The file in the state directory that keeps the pending plans.
 pub const PLANS_FILE: &str = "plans.json";
 
+/// Not in the TS: with `plan_confirmation` set to `large`, a plan starting more sessions than this waits for your
+/// answer; a smaller one is created at once.
+pub const LARGE_PLAN_SESSIONS: usize = 6;
+
+/// Not in the TS: whether a plan of `sessions` sessions waits for the user's answer, under `config` (`None`: config.json
+/// could not be read, so it asks).
+pub fn plan_waits_for_answer(config: Option<&deckhand_protocol::records::AppConfig>, sessions: usize) -> bool {
+    use deckhand_protocol::records::PlanConfirmation;
+    let Some(config) = config else {
+        return true;
+    };
+    match config.plan_confirmation.unwrap_or(PlanConfirmation::Off) {
+        PlanConfirmation::Off => false,
+        PlanConfirmation::Large => sessions > LARGE_PLAN_SESSIONS,
+        PlanConfirmation::Always => true,
+    }
+}
+
 /// How long creating a plan waits for a new parent's worktree before giving up on its children.
 pub const PARENT_PREPARE_WAIT: Duration = Duration::from_secs(120);
 
@@ -339,8 +357,9 @@ impl Daemon {
         }
     }
 
-    /// `plan-apply`: validates, holds the plan for the user's answer in Deckhand and answers at once; the answer
-    /// reaches the orchestrator as a message ([`Daemon::handle_plan_decide`]).
+    /// `plan-apply`: validates, then (not in the TS) creates the plan at once and answers what was created, unless
+    /// `plan_confirmation` asks for the user's answer: then it holds the plan for it in Deckhand and answers at once;
+    /// the answer reaches the orchestrator as a message ([`Daemon::handle_plan_decide`]).
     pub async fn handle_plan_apply(&self, request: &PlanRequest) -> Result<PlanWaiting> {
         let (repo_root, caller) = self.plan_origin(request, true).await?;
         self.apply_plan(&repo_root, request.plan.as_ref(), caller.as_deref())
@@ -357,6 +376,10 @@ impl Daemon {
         let repo_root = repo_root.to_owned();
         let valid = self.validate_plan_in(&repo_root, raw, caller).await?;
         let id = self.new_plan_id();
+        let config = load_app_config().await.ok();
+        if !plan_waits_for_answer(config.as_ref(), valid.plan.sessions.len()) {
+            return Ok(self.apply_at_once(&id, &repo_root, valid, caller).await);
+        }
         let pending = PendingPlan {
             id: id.clone(),
             repo_root: repo_root.clone(),
@@ -384,7 +407,66 @@ impl Daemon {
             &ServerMessage::PlanPending(Box::new(PlanPending { plan: pending })),
         )
         .await;
-        Ok(PlanWaiting { plan_id: id, summary })
+        Ok(PlanWaiting {
+            plan_id: id,
+            summary,
+            created: None,
+        })
+    }
+
+    /// Not in the TS: creates a plan nobody needs to answer (the orchestrator agreed it with the user in its
+    /// conversation), waits for its new worktrees' branches, and answers what was created; the UIs say so at the top
+    /// of the screen.
+    async fn apply_at_once(
+        &self,
+        id: &str,
+        repo_root: &str,
+        valid: ValidPlan,
+        caller: Option<&SessionRecord>,
+    ) -> PlanWaiting {
+        let summary = valid.summary.clone();
+        self.log(&format!("plan {id} applied without asking ({})", summary.counts))
+            .await;
+        let mut outcome = self
+            .create_plan(id, repo_root, &valid, caller.map(|caller| caller.id.clone()))
+            .await;
+        self.settle_created(&mut outcome).await;
+        let who = caller.map_or_else(
+            || "A plan".to_owned(),
+            |caller| format!("◎ {}", self.session_path(caller)),
+        );
+        let count = outcome.sessions.len();
+        let note = format!("{who} started {count} session{}", if count == 1 { "" } else { "s" });
+        let message = ServerMessage::PlanSettled(PlanSettled {
+            plan_id: id.to_owned(),
+            decision: PlanDecision::Approved,
+            note: Some(note),
+        });
+        self.broadcast_plan(repo_root, &message).await;
+        PlanWaiting {
+            plan_id: id.to_owned(),
+            summary,
+            created: Some(outcome),
+        }
+    }
+
+    /// Waits (a while) for a created plan's new worktrees to be made, then takes each session as it is now, so its
+    /// branch says where it works.
+    async fn settle_created(&self, outcome: &mut PlanOutcome) {
+        let deadline = tokio::time::Instant::now() + CREATED_SETTLE_WAIT;
+        while tokio::time::Instant::now() < deadline
+            && outcome
+                .sessions
+                .iter()
+                .any(|created| self.sessions.borrow().preparing.contains(&created.session.id))
+        {
+            tokio::time::sleep(PARENT_PREPARE_POLL).await;
+        }
+        for created in &mut outcome.sessions {
+            if let Some(current) = self.get_session(&created.session.id) {
+                created.session = current;
+            }
+        }
     }
 
     /// `plan-decide`: the first answer to a pending plan wins; a later one is refused. Approved, the plan is created in
@@ -426,20 +508,7 @@ impl Daemon {
             return;
         };
         // The new worktrees' branches, once they are made, say where each session works.
-        let deadline = tokio::time::Instant::now() + CREATED_SETTLE_WAIT;
-        while tokio::time::Instant::now() < deadline
-            && outcome
-                .sessions
-                .iter()
-                .any(|created| self.sessions.borrow().preparing.contains(&created.session.id))
-        {
-            tokio::time::sleep(PARENT_PREPARE_POLL).await;
-        }
-        for created in &mut outcome.sessions {
-            if let Some(current) = self.get_session(&created.session.id) {
-                created.session = current;
-            }
-        }
+        self.settle_created(&mut outcome).await;
         let text = approved_text(&outcome, |session| self.session_path(session));
         self.queue_notice(caller, text);
     }
@@ -613,6 +682,7 @@ impl Daemon {
         let message = ServerMessage::PlanSettled(PlanSettled {
             plan_id: id.to_owned(),
             decision,
+            note: None,
         });
         self.broadcast_plan(repo_root, &message).await;
     }
@@ -1065,6 +1135,11 @@ mod tests {
             .plan_id
     }
 
+    /// config.json saying to confirm every plan (`plan_confirmation: always`), as the tests of waiting plans need.
+    fn confirm_plans(home: &Path) {
+        std::fs::write(home.join("config.json"), r#"{"plan_confirmation": "always"}"#).unwrap();
+    }
+
     #[test]
     fn a_plan_with_problems_is_refused_at_once_and_nothing_waits() {
         let dir = tempfile::tempdir().unwrap();
@@ -1092,6 +1167,8 @@ mod tests {
     fn applying_answers_at_once_and_the_first_answer_creates_the_plan() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1137,9 +1214,54 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_created_at_once_unless_you_asked_to_confirm_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = Home::set(dir.path());
+        let root = repo(&dir.path().join("repo"));
+        let daemon = test_daemon(dir.path());
+        local(async {
+            let (_ui, mut ui_rx) = subscribe(&daemon, 1, &root);
+            // Nothing in config.json: created at once, and the answer says what was.
+            let applied = daemon.handle_plan_apply(&request(&root, tasks_plan())).await.unwrap();
+            let created = applied
+                .created
+                .clone()
+                .unwrap_or_else(|| panic!("created at once: {applied:?}"));
+            assert_eq!(created.plan_id, applied.plan_id);
+            assert_eq!(created.tasks.len(), 1);
+            assert!(daemon.plans.borrow().pending.is_empty());
+            // No dialog: the UIs hear it settled, with a word for the top of the screen.
+            let received = received(&mut ui_rx);
+            assert!(of(&received, "plan-pending").is_empty());
+            let settled = of(&received, "plan-settled");
+            assert_eq!(settled[0]["decision"], "approved");
+            assert_eq!(settled[0]["note"], "A plan started 0 sessions");
+            assert_eq!(lines_once(&daemon, &root, 1).await[0].title, "Remove legacy endpoint");
+        });
+    }
+
+    #[test]
+    fn whether_a_plan_waits_follows_plan_confirmation() {
+        use deckhand_protocol::records::{AppConfig, PlanConfirmation};
+        let with = |setting| AppConfig {
+            plan_confirmation: setting,
+            ..AppConfig::default()
+        };
+        assert!(!plan_waits_for_answer(Some(&with(None)), 12));
+        assert!(!plan_waits_for_answer(Some(&with(Some(PlanConfirmation::Off))), 12));
+        assert!(!plan_waits_for_answer(Some(&with(Some(PlanConfirmation::Large))), 6));
+        assert!(plan_waits_for_answer(Some(&with(Some(PlanConfirmation::Large))), 7));
+        assert!(plan_waits_for_answer(Some(&with(Some(PlanConfirmation::Always))), 1));
+        // An unreadable config.json may say to confirm: it asks.
+        assert!(plan_waits_for_answer(None, 1));
+    }
+
+    #[test]
     fn a_cancelled_plan_by_hand_creates_nothing_and_tells_nobody() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1161,6 +1283,8 @@ mod tests {
     fn a_ui_that_subscribes_late_is_sent_the_pending_plan() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1185,6 +1309,8 @@ mod tests {
     fn a_plan_put_aside_keeps_waiting_and_tells_nobody() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1216,6 +1342,8 @@ mod tests {
     fn approving_an_orchestrators_plan_tells_it_what_was_created() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1260,6 +1388,8 @@ mod tests {
     fn cancelling_an_orchestrators_plan_tells_it_with_the_users_note() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1294,6 +1424,8 @@ mod tests {
     fn several_plans_wait_side_by_side_oldest_first() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1326,6 +1458,8 @@ mod tests {
     fn an_orchestrator_that_exits_or_is_removed_drops_its_plans() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let daemon = test_daemon(dir.path());
         local(async {
@@ -1377,6 +1511,8 @@ mod tests {
     fn pending_plans_wait_through_a_daemon_restart() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
@@ -1422,6 +1558,8 @@ mod tests {
     fn only_the_orchestrator_applies_a_plan_from_inside_a_session() {
         let dir = tempfile::tempdir().unwrap();
         let _home = Home::set(dir.path());
+        // You asked to confirm every plan: it waits for your answer.
+        confirm_plans(dir.path());
         let root = repo(&dir.path().join("repo"));
         local(async {
             let (daemon, _worker, _fake) = crate::hooks::tests::setup(dir.path()).await;

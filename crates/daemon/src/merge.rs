@@ -34,6 +34,13 @@ use crate::daemon::Daemon;
 /// TS: daemon.ts MERGE_DETECT_MS: merges done outside Deckhand are looked for this often, plus at start.
 pub const MERGE_DETECT_INTERVAL: Duration = Duration::from_millis(5 * 60_000);
 
+/// Not in the TS: how often the branches merges land in (each repository's default branch, local and `origin/`, and
+/// the stacked worktrees' targets) are looked at; detection runs for a repository as soon as one of them moved.
+pub const MERGE_TARGET_POLL: Duration = Duration::from_secs(10);
+
+/// Not in the TS: a window opening checks for merges unless one ran this recently.
+pub const MERGE_CHECK_ON_OPEN_AFTER_MS: i64 = 30_000;
+
 /// TS: daemon.ts MERGE_DETECT_MAX: at most this many worktree records are checked per run.
 pub const MERGE_DETECT_MAX: usize = 50;
 
@@ -76,6 +83,28 @@ pub struct MergeState {
     pub detection: Option<SharedTask<()>>,
     /// TS `noBaseSha`: records whose starting commit could not be established (never checked).
     pub no_base_sha: HashSet<String>,
+    /// Not in the TS: what a caller during a run asked for, checked by one more run right after it (`None` inside:
+    /// every record).
+    pub queued: Option<Option<HashSet<String>>>,
+    /// Not in the TS: the poll of the branches merges land in ([`MERGE_TARGET_POLL`]).
+    pub target_poll: Option<Interval>,
+    /// Not in the TS: each repository's merge targets as last seen (`refname sha` lines), and its default branch.
+    pub targets_seen: HashMap<String, String>,
+    pub default_branches: HashMap<String, String>,
+    /// Not in the TS: when a window opening last ran a check (ms).
+    pub checked_on_open_at: Option<i64>,
+}
+
+/// Not in the TS: two requests for a run as one: every record if either asks for every record.
+fn merge_requests(queued: Option<Option<HashSet<String>>>, next: Option<HashSet<String>>) -> Option<HashSet<String>> {
+    match (queued, next) {
+        (Some(None), _) | (_, None) => None,
+        (Some(Some(mut ids)), Some(more)) => {
+            ids.extend(more);
+            Some(ids)
+        }
+        (None, Some(ids)) => Some(ids),
+    }
 }
 
 /// A JS-truthy optional string (set and not empty).
@@ -534,6 +563,8 @@ impl Daemon {
     }
 
     /// TS: InkDaemon.detectMerges: one detection run at a time (a caller during a run shares it); failures are logged.
+    /// Not in the TS: what a caller during a run asks for is checked by one more run right after it, so a merge the
+    /// running one started too early to see is not left for the next interval.
     ///
     /// Marks linked worktrees merged that were merged outside Deckhand: the branch tip is in the default branch (local
     /// or `origin/`, never fetched) and the branch has a commit of its own beyond where it started
@@ -541,12 +572,22 @@ impl Daemon {
     pub fn detect_merges(&self, only_ids: Option<HashSet<String>>) -> SharedTask<()> {
         let running = self.merge.borrow().detection.clone();
         if let Some(running) = running {
+            let mut merge = self.merge.borrow_mut();
+            let queued = merge.queued.take();
+            merge.queued = Some(merge_requests(queued, only_ids));
             return running;
         }
         let daemon = self.clone();
         let run = spawn(async move {
-            if let Err(error) = daemon.run_merge_detection(only_ids).await {
-                daemon.log(&format!("merge detection failed: {error}")).await;
+            let mut only_ids = only_ids;
+            loop {
+                if let Err(error) = daemon.run_merge_detection(only_ids).await {
+                    daemon.log(&format!("merge detection failed: {error}")).await;
+                }
+                match daemon.merge.borrow_mut().queued.take() {
+                    Some(next) if !daemon.lifecycle.borrow().shutting_down => only_ids = next,
+                    _ => break,
+                }
             }
             daemon.merge.borrow_mut().detection = None;
         })
@@ -683,6 +724,102 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Not in the TS: the records detection would look at, by repository (as a run groups them): live, unmarked, owned
+    /// by a session, not being cleaned up.
+    fn merge_candidates(&self) -> IndexMap<String, Vec<Ordered<WorktreeRecord>>> {
+        let worktrees = self.worktrees.borrow();
+        let sessions = self.sessions.borrow();
+        let mut repos: IndexMap<String, Vec<Ordered<WorktreeRecord>>> = IndexMap::new();
+        for record in worktrees.records.values() {
+            if truthy(record.deleted_at.as_deref())
+                || truthy(record.merged_at.as_deref())
+                || worktrees.cleanup.contains(&path::resolve(&record.path))
+            {
+                continue;
+            }
+            let owner = sessions.sessions.values().find(|session| {
+                session.worktree.as_ref().and_then(|worktree| worktree.id.as_deref()) == Some(record.id.as_str())
+            });
+            if let Some(owner) = owner {
+                repos.entry(owner.repo_root.clone()).or_default().push(record.clone());
+            }
+        }
+        repos
+    }
+
+    /// Not in the TS: one look at the branches merges land in. A repository whose targets moved since the last look
+    /// (a pull, a merge into main, an agent merging a stacked sub-session into its own branch) is checked at once;
+    /// commits elsewhere move no target and cost nothing more than this look.
+    pub async fn watch_merge_targets(&self) {
+        for (repo_root, records) in self.merge_candidates() {
+            if self.lifecycle.borrow().shutting_down {
+                return;
+            }
+            let cached = self.merge.borrow().default_branches.get(&repo_root).cloned();
+            let default_branch = match cached {
+                Some(branch) => branch,
+                None => {
+                    let Some(branch) = resolve_default_branch(&repo_root, None, BranchWhere::Local)
+                        .await
+                        .filter(|branch| !branch.is_empty())
+                    else {
+                        continue;
+                    };
+                    self.merge
+                        .borrow_mut()
+                        .default_branches
+                        .insert(repo_root.clone(), branch.clone());
+                    branch
+                }
+            };
+            let mut refs = vec![
+                format!("refs/heads/{default_branch}"),
+                format!("refs/remotes/origin/{default_branch}"),
+            ];
+            for record in &records {
+                if let Some(target) = self.live_target_branch(record) {
+                    let target = format!("refs/heads/{target}");
+                    if !refs.contains(&target) {
+                        refs.push(target);
+                    }
+                }
+            }
+            let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+            args.extend(refs.iter().map(String::as_str));
+            let Some(seen) = optional_git(&repo_root, &args, None).await else {
+                continue;
+            };
+            let before = self
+                .merge
+                .borrow_mut()
+                .targets_seen
+                .insert(repo_root.clone(), seen.clone());
+            if before.is_some_and(|before| before != seen) {
+                let ids = records.iter().map(|record| record.id.clone()).collect();
+                self.log(&format!("merge targets moved in {repo_root}: checking for merges"))
+                    .await;
+                drop(spawn(self.detect_merges(Some(ids))));
+            }
+        }
+    }
+
+    /// Not in the TS: a window opening checks for merges, unless one did in the last
+    /// [`MERGE_CHECK_ON_OPEN_AFTER_MS`].
+    pub fn check_merges_on_open(&self) {
+        let now = date::now_ms();
+        {
+            let mut merge = self.merge.borrow_mut();
+            if merge
+                .checked_on_open_at
+                .is_some_and(|at| now - at < MERGE_CHECK_ON_OPEN_AFTER_MS)
+            {
+                return;
+            }
+            merge.checked_on_open_at = Some(now);
+        }
+        drop(spawn(self.detect_merges(None)));
     }
 
     /// Not in the TS: the branch a stacked worktree record targets, while that target is still a live record.
@@ -1352,6 +1489,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stacked_merge_is_found_once_its_target_moves_and_other_commits_trigger_nothing() {
+        let fx = fixture();
+        let _home = Home::set(&fx.root);
+        commit(fx.linked(), "parent.txt", "parent\n", "parent work");
+        // A child worktree stacked on the parent's branch (feature).
+        let child = fx.root.join("child");
+        git(
+            fx.linked(),
+            &["worktree", "add", "-q", "-b", "child", child.to_str().unwrap()],
+        );
+        let child = child.to_string_lossy().into_owned();
+        let base = git(Path::new(&child), &["rev-parse", "HEAD"]);
+        commit(Path::new(&child), "child.txt", "child\n", "child work");
+        let daemon = daemon(&fx.root);
+        insert_record(
+            &daemon,
+            record(json!({"id": "w1", "path": fx.linked, "createdAt": "2026-01-01T00:00:00.000Z"})),
+        );
+        insert_record(
+            &daemon,
+            record(
+                json!({"id": "w2", "path": child, "createdAt": "2026-01-01T00:00:00.000Z", "baseSha": base,
+                "targetWorktreeId": "w1", "targetBranch": "feature"}),
+            ),
+        );
+        insert(
+            &daemon,
+            in_worktree(
+                "parent",
+                &fx.repo,
+                &fx.linked,
+                json!({"mode": "managed", "path": fx.linked, "id": "w1"}),
+            ),
+        );
+        insert(
+            &daemon,
+            in_worktree(
+                "child",
+                &fx.repo,
+                &child,
+                json!({"mode": "managed", "path": child, "id": "w2"}),
+            ),
+        );
+        let settled = |daemon: &Daemon| daemon.merge.borrow().detection.clone();
+        local(async {
+            // The first look only learns where the targets are.
+            daemon.watch_merge_targets().await;
+            assert!(settled(&daemon).is_none());
+            // A commit on the child moves no target: nothing runs.
+            commit(Path::new(&child), "more.txt", "more\n", "more child work");
+            daemon.watch_merge_targets().await;
+            assert!(settled(&daemon).is_none());
+            assert!(!log_text(&fx.root).contains("merge targets moved"));
+            // The parent's agent merges the child into its branch: the next look finds it, no interval needed.
+            git(fx.linked(), &["merge", "-q", "--no-ff", "-m", "merge child", "child"]);
+            daemon.watch_merge_targets().await;
+            if let Some(run) = settled(&daemon) {
+                run.await;
+            }
+        });
+        let records = daemon.worktrees.borrow().records.clone();
+        let child_record = records.get("w2").unwrap();
+        assert!(child_record.merged_at.is_some(), "{child_record:?}");
+        assert_eq!(child_record.merge_target_branch.as_deref(), Some("feature"));
+        assert!(records.get("w1").unwrap().merged_at.is_none());
+        assert!(log_text(&fx.root).contains("merge targets moved"));
+    }
+
+    #[test]
+    fn requests_during_a_run_are_checked_by_one_more_run() {
+        let all: Option<HashSet<String>> = None;
+        let one = Some(HashSet::from(["w1".to_owned()]));
+        let two = Some(HashSet::from(["w2".to_owned()]));
+        assert_eq!(merge_requests(None, one.clone()), one);
+        assert_eq!(
+            merge_requests(Some(one.clone()), two.clone()),
+            Some(HashSet::from(["w1".to_owned(), "w2".to_owned()]))
+        );
+        assert_eq!(merge_requests(Some(one.clone()), all.clone()), None);
+        assert_eq!(merge_requests(Some(None), two), None);
+    }
+
+    #[test]
     fn detection_learns_a_missing_base_once_and_leaves_unmerged_branches_alone() {
         let fx = fixture();
         let _home = Home::set(&fx.root);
@@ -1401,6 +1621,8 @@ pub(crate) mod tests {
             let second = daemon.detect_merges(Some(HashSet::from(["w1".to_owned()])));
             assert!(first.ptr_eq(&second));
             first.await;
+            // The second caller's request ran right after the first run, in the same task.
+            assert!(daemon.merge.borrow().queued.is_none());
             assert!(daemon.merge.borrow().detection.is_none());
         });
         let base = git(fx.repo(), &["rev-parse", "main"]);

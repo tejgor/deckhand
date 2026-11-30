@@ -557,6 +557,10 @@ pub fn header_rows(app: &App) -> [Row; 2] {
             TextStyle::fg(THEME.accent).bold(true),
         ));
     }
+    // Not in the TS: a plan an orchestrator just created (it no longer asks first).
+    if let Some(note) = app.plans.created_note.as_ref() {
+        right.push(Seg::new(format!("{note}   "), TextStyle::fg(THEME.accent).bold(true)));
+    }
     let plans = plans_waiting_hidden(app);
     if plans.here > 0 {
         right.push(Seg::new(
