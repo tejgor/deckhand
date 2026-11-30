@@ -10,11 +10,8 @@ use ratatui::style::Color;
 
 use deckhand_core::agent_versions::InstalledVersions;
 use deckhand_core::display::{THEME as INK_THEME, display_session_title, truncate};
-use deckhand_core::jsstr::js_len;
 use deckhand_core::messages_model::MessagesBrief;
-use deckhand_core::session_features::{
-    SESSION_FILTERS, SessionFilterCounts, filter_session_list, session_needs_attention,
-};
+use deckhand_core::session_features::{SESSION_FILTERS, SessionFilterCounts, session_needs_attention};
 use deckhand_core::session_sections::{SessionSection, session_section};
 use deckhand_core::sidebar_model::{
     DetailLine, DetailTask, ORCHESTRATOR_MARKER, RowPart, RowRole, SidebarHeaderInput, SidebarRow, SidebarRowsInput,
@@ -527,18 +524,6 @@ pub fn sidebar_layout(props: &SidebarProps<'_>, width: usize, height: usize) -> 
         header.label.clone(),
         TextStyle::fg(if header.highlighted { THEME.active } else { THEME.muted }),
     )];
-    // Not in the TS: the active view lists open work; say how many finished sessions it leaves out, and where they
-    // are, when that fits.
-    let finished = finished_count(props.filter, props.query, all_sessions);
-    let counts_width: usize = [&header.attention, &header.unread]
-        .into_iter()
-        .filter(|count| !count.is_empty())
-        .map(|count| js_len(count) + 3)
-        .sum();
-    let hint = format!(" · +{finished} done · f d");
-    if finished > 0 && js_len(&header.title) + js_len(&header.label) + js_len(&hint) + counts_width < content_width {
-        header_right.push(Seg::new(hint, TextStyle::fg(THEME.muted)));
-    }
     for (count, colour) in [(&header.attention, THEME.warn), (&header.unread, THEME.accent)] {
         if !count.is_empty() {
             header_right.push(Seg::new(" · ", TextStyle::fg(THEME.muted)));
@@ -680,24 +665,6 @@ pub fn render_sidebar(props: &SidebarProps<'_>, buf: &mut Buffer, area: Rect) {
         );
     }
     column.draw(buf, inner);
-}
-
-/// Not in the TS: how many unarchived sessions the active view leaves out (finished: exited and done or merged), without
-/// a search; 0 in other views.
-fn finished_count(filter: SessionFilter, query: &str, all_sessions: &[&SessionRecord]) -> usize {
-    if filter != SessionFilter::Active || !query.trim().is_empty() {
-        return 0;
-    }
-    let listed: HashSet<&str> = filter_session_list(all_sessions, SessionFilter::Active, "", None)
-        .into_iter()
-        .map(|session| session.id.as_str())
-        .collect();
-    all_sessions
-        .iter()
-        .filter(|session| {
-            session.archived_at.as_deref().is_none_or(str::is_empty) && !listed.contains(session.id.as_str())
-        })
-        .count()
 }
 
 #[cfg(test)]
@@ -1383,27 +1350,6 @@ mod tests {
         let middle = lines_for("s20");
         assert_eq!(rows(&top), rows(&middle) + 1);
         assert_eq!(rows(&bottom), rows(&middle) + 1);
-    }
-
-    #[test]
-    fn the_active_header_says_how_many_finished_sessions_it_leaves_out() {
-        let mut list = many(3);
-        list[1].status = deckhand_protocol::data::SessionStatus::Exited;
-        list[2].status = deckhand_protocol::data::SessionStatus::Exited;
-        list[2].done_at = Some("2026-11-27T00:00:00.000Z".to_owned());
-        let all = refs(&list);
-        // The exited one not marked done is still open work: listed.
-        let shown = refs(&list[..2]);
-        let mut active = props(&shown, "s0", SessionFilter::Active);
-        active.all_sessions = &all;
-        let header = render(&active, 50, 8)[1].clone();
-        assert!(header.contains("2 · +1 done · f d"), "{header}");
-        // Too narrow for it: the count alone.
-        assert!(!render(&active, 24, 8)[1].contains("done"));
-        // Other views and searches list what they find: no hint.
-        let mut all_view = props(&all, "s0", SessionFilter::All);
-        all_view.all_sessions = &all;
-        assert!(!render(&all_view, 50, 8)[1].contains("done"));
     }
 
     #[test]

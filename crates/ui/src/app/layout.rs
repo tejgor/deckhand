@@ -550,6 +550,13 @@ pub fn header_rows(app: &App) -> [Row; 2] {
     let mut right = Vec::new();
     // Not in the TS: plans waiting for an answer (`P` opens the oldest), put aside or behind this screen; then, quiet,
     // where other checkouts' plans wait (the first thing to go when the header is too narrow).
+    // Not in the TS: sessions being resumed (or restarted), counted as they come back.
+    if let Some(progress) = app.resume.progress.as_ref() {
+        right.push(Seg::new(
+            format!("{progress}   "),
+            TextStyle::fg(THEME.accent).bold(true),
+        ));
+    }
     let plans = plans_waiting_hidden(app);
     if plans.here > 0 {
         right.push(Seg::new(

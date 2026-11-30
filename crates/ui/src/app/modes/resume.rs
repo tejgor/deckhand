@@ -97,6 +97,9 @@ pub struct ResumeState {
     pub cursor: usize,
     /// The mode to go back to.
     pub back: Mode,
+    /// Not in the TS: how far resuming (or restarting) has got (`Resuming 1 of 2…`), shown at the top of the screen
+    /// while it runs.
+    pub progress: Option<String>,
 }
 
 /// The exited sessions the daemon offers for resuming, all ticked, grouped by repository (in the daemon's order).
@@ -212,6 +215,8 @@ fn open(app: &mut App, kind: ResumeKind, rows: Vec<ResumeRow>) {
         rows,
         cursor: 0,
         back: app.mode,
+        // A resume still running keeps counting.
+        progress: app.resume.progress.take(),
     };
     app.set_mode(Mode::ConfirmResume);
 }
@@ -302,12 +307,13 @@ fn resume(app: &mut App, kind: ResumeKind, sessions: &[SessionRecord]) {
     };
     // Not busy: the daemon boots a few at a time, so this can take a while; the list shows them coming back.
     app.set_error(None);
-    app.set_status(Some(format!("{verb} {}…", sessions_word(ids.len()))));
+    app.resume.progress = Some(format!("{verb} {}…", sessions_word(ids.len())));
     let progress = count_launches(app, &client, &ids, verb);
     let layout = app.layout();
     let reply = client.restart_sessions(&ids, i64::from(layout.preview_cols), i64::from(layout.preview_rows));
     drop(app.dispatch().spawn(reply, move |app: &mut App, result| {
         progress.abort();
+        app.resume.progress = None;
         let outcomes = match result {
             Ok(outcomes) => outcomes,
             Err(error) => {
@@ -376,7 +382,7 @@ fn count_launches(app: &App, client: &Rc<LiveClient>, ids: &[String], verb: &'st
                 shown = launched;
                 let total = ids.len();
                 dispatch.update(move |app: &mut App| {
-                    app.set_status(Some(format!("{verb} {launched} of {total}…")));
+                    app.resume.progress = Some(format!("{verb} {launched} of {total}…"));
                 });
             }
         }
@@ -756,7 +762,11 @@ mod tests {
             handle_confirm_resume(&mut app, &Input::text(" "));
             handle_confirm_resume(&mut app, &key(|key| key.return_ = true));
             assert_eq!(app.mode, Mode::Browse);
-            assert_eq!(app.messages.status_message.as_deref(), Some("Resuming 2 sessions…"));
+            // How far it has got shows at the top of the screen, not in the status line.
+            assert_eq!(app.resume.progress.as_deref(), Some("Resuming 2 sessions…"));
+            let top = crate::primitives::row_text(&crate::app::layout::header_rows(&app)[0]);
+            assert!(top.contains("Resuming 2 sessions…"), "{top}");
+            assert_eq!(app.messages.status_message, None);
             let dismiss = daemon.request().await;
             assert_eq!(dismiss["type"], "dismiss-interrupted");
             assert_eq!(dismiss["sessionIds"], json!(["b"]));
@@ -765,7 +775,7 @@ mod tests {
             assert_eq!(restart["sessionIds"], json!(["a", "c"]));
             daemon.respond(&dismiss, json!({"ok": true})).await;
             apply(&mut app, &mut rx).await;
-            // Meanwhile the status line counts the ones launched since.
+            // Meanwhile it counts the ones launched since.
             let poll = daemon.request().await;
             assert_eq!(poll["type"], "list");
             let launched = json!([
@@ -777,7 +787,7 @@ mod tests {
             ]);
             daemon.respond(&poll, launched).await;
             apply(&mut app, &mut rx).await;
-            assert_eq!(app.messages.status_message.as_deref(), Some("Resuming 1 of 2…"));
+            assert_eq!(app.resume.progress.as_deref(), Some("Resuming 1 of 2…"));
             daemon
                 .respond(
                     &restart,
@@ -785,6 +795,7 @@ mod tests {
                 )
                 .await;
             apply(&mut app, &mut rx).await;
+            assert_eq!(app.resume.progress, None);
             assert_eq!(app.messages.status_message, None);
             assert_eq!(
                 app.messages.error.as_deref(),
