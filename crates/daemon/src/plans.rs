@@ -1102,6 +1102,18 @@ mod tests {
         panic!("the plan's lines were not added");
     }
 
+    /// Line `id`'s note once it has text: a plan applied in the background writes it after adding the line.
+    async fn line_note_once(daemon: &Daemon, id: &str) -> deckhand_protocol::data::WorkNote {
+        for _ in 0..400 {
+            let note = daemon.work_note(deckhand_protocol::data::WorkNoteKind::Line, id);
+            if !note.text.is_empty() {
+                return note;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("line {id}'s note was not written");
+    }
+
     /// The notices queued to session `to`, once there are `count`.
     async fn notices_once(daemon: &Daemon, to: &str, count: usize) -> Vec<MessageRecord> {
         for _ in 0..400 {
@@ -1205,7 +1217,7 @@ mod tests {
             let added = &lines[0];
             assert_eq!(added.title, "Remove legacy endpoint");
             assert!(added.body.is_empty() && added.parent.is_none() && !added.is_taken());
-            let note = daemon.work_note(deckhand_protocol::data::WorkNoteKind::Line, &added.id);
+            let note = line_note_once(&daemon, &added.id).await;
             assert!(note.text.contains("After Auth rework merges"), "{note:?}");
             // Applied by hand, there is no orchestrator to tell.
             assert!(daemon.messages.borrow().messages.is_empty());
