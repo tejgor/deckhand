@@ -23,6 +23,7 @@ use deckhand_protocol::events::{ServerMessage, SessionRef, SessionUpdated};
 use deckhand_protocol::ndjson::{self, Frame, LineDecoder, MAX_REQUEST_LINE, oversized_request_id, parse_message};
 use deckhand_protocol::wire::{Loose, Request, Subscribe, js_string, js_truthy, node_received, request_type};
 use deckhand_sys::async_util::{Task, spawn};
+use deckhand_sys::git::is_main_checkout;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -504,7 +505,7 @@ impl Daemon {
         let Some(repo_root) = client.repo_root.as_deref().filter(|root| !root.is_empty()) else {
             return false;
         };
-        if session_matches_scope(session, repo_root) {
+        if session_matches_scope(session, repo_root, is_main_checkout) {
             return true;
         }
         let Some(repo_key) = &client.repo_key else {

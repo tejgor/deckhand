@@ -4,6 +4,10 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Fixed
+
+- **A repository inside another keeps its sessions and plans to itself**: Deckhand opened in a folder that is a Git repository listed every session working in a project folder inside it that is its own repository (all of `~/Developer/Tools/deckhand`'s sessions from `~/Developer/Tools`, say), starting Dev there stopped Dev in those projects, and a Deckhand opened in such a project heard of plans waiting in the repository around it (and `P` could open one). Their sessions and plans stay in their own checkout now; sessions in a subfolder or an in-repository worktree (`.worktrees/`) of the checkout are still listed. Needs a daemon restart. See [Checkouts and the session list](docs/features.md#checkouts-and-the-session-list).
+
 ## [3.7.0] - 2026-11-30
 
 ### Added

@@ -54,6 +54,7 @@ use deckhand_protocol::data::{
 use deckhand_protocol::events::WorkNoteUpdated;
 use deckhand_protocol::records::{SessionFilter, SessionView};
 use deckhand_sys::desktop::resolve_terminal_editor;
+use deckhand_sys::git::is_main_checkout;
 
 use crate::app::event_loop::UiModel;
 use crate::app::layout::{AppLayout, app_layout};
@@ -599,7 +600,7 @@ impl App {
     /// TS `sessions`: this checkout's sessions, replies read since they ended marked read (the daemon's
     /// `replyReadAt`). Not in the TS: with their sub-sessions wherever those work ([`sessions_in_scope`]).
     pub fn sessions(&self) -> Vec<SessionRecord> {
-        sessions_in_scope(&self.data.repo_sessions, &self.props.repo_root)
+        sessions_in_scope(&self.data.repo_sessions, &self.props.repo_root, is_main_checkout)
             .into_iter()
             .map(|session| with_reply_read(session.clone()))
             .collect()

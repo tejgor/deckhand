@@ -27,6 +27,7 @@ use deckhand_core::display::{DUSK, Rgb, ThemeMode};
 use deckhand_core::session_features::{session_has_unread_reply, with_reply_read};
 use deckhand_core::session_scope::session_matches_scope;
 use deckhand_protocol::data::{AttentionState, SessionRecord, SessionStatus};
+use deckhand_sys::git::is_main_checkout;
 
 /// The rows Deckhand takes: the line, and the rule between it and the program.
 const HEIGHT: u16 = 2;
@@ -141,7 +142,7 @@ impl SessionSummary {
             && scope
                 .root
                 .as_deref()
-                .is_none_or(|root| session_matches_scope(session, root));
+                .is_none_or(|root| session_matches_scope(session, root, is_main_checkout));
         let waiting = if !listed {
             None
         } else if attention == Some(AttentionState::ResponseEnded) {

@@ -36,6 +36,7 @@ use deckhand_protocol::ServerMessage;
 use deckhand_protocol::data::{AttachTarget, SessionRecord, SessionStatus, TerminalModes};
 use deckhand_protocol::events::SessionOutput;
 use deckhand_protocol::wire::{Attach, Detach, Input, RequestOnly, Resize, Subscribe};
+use deckhand_sys::git::is_main_checkout;
 
 use crate::attach_status::{StatusLine, StatusScope};
 use crate::client::{MessageReader, frame_message, open_persistent_connection, socket_error};
@@ -1344,7 +1345,7 @@ impl<C: Console> Proxy<'_, C> {
             .status_scope
             .root
             .as_deref()
-            .is_none_or(|root| checkout_in_scope(checkout, root))
+            .is_none_or(|root| checkout_in_scope(checkout, root, is_main_checkout))
     }
 
     /// Whether the attach subscribes to its session's repository: for the status line, or to hear of plans.

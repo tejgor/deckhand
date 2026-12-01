@@ -232,6 +232,13 @@ pub async fn ensure_git_repo(cwd: Option<&str>) -> Result<String> {
         .map_err(|_| DhError::msg("deckhand must be run from inside a git repository"))
 }
 
+/// Not in the TS: whether `path` is a repository's main checkout, its `.git` a directory. A linked worktree's or a
+/// submodule's `.git` is a file, and a deleted checkout has none. Which sessions a checkout lists asks it, uncached, of
+/// the rare session whose repository root is inside that checkout (`deckhand_core::session_scope`).
+pub fn is_main_checkout(path: &str) -> bool {
+    !path.is_empty() && std::path::Path::new(path).join(".git").is_dir()
+}
+
 /// TS: git.ts findGitCommonDir (absolute).
 pub async fn find_git_common_dir(cwd: &str) -> std::result::Result<String, ExecError> {
     git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None).await
@@ -1381,6 +1388,30 @@ mod tests {
         tgit(&path, &["add", "."]);
         tgit(&path, &["commit", "-m", "initial"]);
         dir
+    }
+
+    #[test]
+    fn a_main_checkout_has_a_git_directory_and_a_linked_worktree_does_not() {
+        let fixture = Fixture::new();
+        let inside = Path::new(&fixture.root).join(".worktrees/fix");
+        tgit(
+            &fixture.root,
+            &["worktree", "add", "-b", "fix", &inside.to_string_lossy()],
+        );
+        assert!(is_main_checkout(&fixture.root), "the repository");
+        assert!(!is_main_checkout(&inside.to_string_lossy()), "its worktree inside it");
+        assert!(!is_main_checkout(&fixture.worktree("next")), "its worktree elsewhere");
+        let plain = fixture.parent.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(
+            !is_main_checkout(&plain.to_string_lossy()),
+            "a folder that is not a repository"
+        );
+        assert!(
+            !is_main_checkout(&fixture.parent.path().join("gone").to_string_lossy()),
+            "a missing folder"
+        );
+        assert!(!is_main_checkout(""), "no path");
     }
 
     struct Fixture {

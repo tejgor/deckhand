@@ -32,7 +32,7 @@ use deckhand_core::plan::{
     orchestrator_title, plan_problems_message, validate_plan,
 };
 use deckhand_core::project_config::resolve_settings;
-use deckhand_core::session_scope::is_path_inside;
+use deckhand_core::session_scope::{is_path_inside, nested_repository};
 use deckhand_core::tasks::new_task_id;
 use deckhand_protocol::Ordered;
 use deckhand_protocol::data::{
@@ -44,7 +44,7 @@ use deckhand_protocol::events::{PlanPending, PlanSettled, ServerMessage};
 use deckhand_protocol::wire::{Loose, OpenOrchestrator, PlanDecide, PlanPark, PlanRequest};
 use deckhand_sys::async_util::{Coalescer, SharedTask, spawn};
 use deckhand_sys::config::load_project_config;
-use deckhand_sys::git::{current_branch, find_repo_root, optional_git};
+use deckhand_sys::git::{current_branch, find_repo_root, is_main_checkout, optional_git};
 use deckhand_sys::storage::{self, load_app_config};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -140,12 +140,15 @@ fn iso(ms: i64) -> String {
 }
 
 /// Whether a plan for `repo_root` concerns a client subscribed to `subscription` (its checkout, or the same
-/// repository by key).
+/// repository by key). A client in a folder inside the plan's checkout hears it, unless that folder is another
+/// repository ([`nested_repository`]).
 fn plan_in_scope(repo_root: &str, subscription: &ClientSubscription, repo_key: Option<&str>) -> bool {
     let Some(root) = subscription.repo_root.as_deref().filter(|root| !root.is_empty()) else {
         return false;
     };
-    if path::resolve(root) == path::resolve(repo_root) || is_path_inside(repo_root, root) {
+    if path::resolve(root) == path::resolve(repo_root)
+        || (is_path_inside(repo_root, root) && !nested_repository(repo_root, root, is_main_checkout))
+    {
         return true;
     }
     repo_key.is_some() && subscription.repo_key.as_deref() == repo_key
@@ -1173,6 +1176,49 @@ mod tests {
             assert_eq!(summary.counts, "1 task");
             assert!(daemon.plans.borrow().pending.is_empty());
         });
+    }
+
+    #[test]
+    fn a_plan_reaches_clients_in_its_checkout_but_not_another_repository_inside_it() {
+        // `tools` is a Git repository with another, `tools/app`, inside it (each `.git` a directory), and a linked
+        // worktree of its own at `tools/.worktrees/fix` (`.git` a file).
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools").to_string_lossy().into_owned();
+        let app = format!("{tools}/app");
+        let worktree = format!("{tools}/.worktrees/fix");
+        for checkout in [&tools, &app] {
+            std::fs::create_dir_all(format!("{checkout}/.git")).unwrap();
+        }
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(format!("{worktree}/.git"), "gitdir: ../../.git/worktrees/fix\n").unwrap();
+        let client = |root: &str| ClientSubscription {
+            repo_root: Some(root.to_owned()),
+            ..ClientSubscription::default()
+        };
+        assert!(plan_in_scope(&tools, &client(&tools), None), "its own checkout");
+        assert!(
+            plan_in_scope(&tools, &client(&format!("{tools}/")), None),
+            "a trailing slash"
+        );
+        assert!(
+            plan_in_scope(&tools, &client(&worktree), None),
+            "its worktree inside it"
+        );
+        assert!(
+            !plan_in_scope(&tools, &client(&app), None),
+            "another repository inside it"
+        );
+        assert!(!plan_in_scope(&app, &client(&tools), None), "the repository around it");
+        assert!(
+            plan_in_scope(&app, &client(&app), None),
+            "the inner repository's own plan"
+        );
+        // The same repository by key, wherever its checkout is.
+        let keyed = ClientSubscription {
+            repo_key: Some("key".into()),
+            ..client(&app)
+        };
+        assert!(plan_in_scope(&tools, &keyed, Some("key")));
     }
 
     #[test]

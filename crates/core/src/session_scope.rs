@@ -14,33 +14,54 @@ pub fn is_path_inside(parent: &str, child: &str) -> bool {
 /// TS: sessionScope.ts sessionMatchesScope.
 ///
 /// Keep the repo overview, but also find sessions launched into this worktree elsewhere.
-pub fn session_matches_scope(session: &SessionRecord, repo_root: &str) -> bool {
+///
+/// Not in the TS: a session working inside this checkout is not its own when its repository is another one whose
+/// checkout sits inside this one ([`nested_repository`]).
+pub fn session_matches_scope(
+    session: &SessionRecord,
+    repo_root: &str,
+    is_main_checkout: impl Fn(&str) -> bool,
+) -> bool {
     let root = path::resolve(repo_root);
-    path::resolve(&session.repo_root) == root
+    let session_root = path::resolve(&session.repo_root);
+    session_root == root
         || session
             .worktree
             .as_ref()
             .and_then(|worktree| worktree.path.as_deref())
             .is_some_and(|worktree_path| path::resolve(worktree_path) == root)
-        || is_path_inside(&root, &session.cwd)
+        || (is_path_inside(&root, &session.cwd) && !nested_repository(&root, &session_root, is_main_checkout))
+}
+
+/// Not in the TS: whether `inner`, inside the checkout `outer`, is another repository: a project folder inside a folder
+/// that is itself a Git repository. Only a main checkout can be one (`is_main_checkout` says whether a path is); a
+/// repository's linked worktrees (`.worktrees/` inside it) and deleted checkouts are not. The caller looks: see
+/// `deckhand_sys::git::is_main_checkout`.
+pub fn nested_repository(outer: &str, inner: &str, is_main_checkout: impl Fn(&str) -> bool) -> bool {
+    let inner = path::resolve(inner);
+    inner != path::resolve(outer) && is_path_inside(outer, &inner) && is_main_checkout(&inner)
 }
 
 /// Not in the TS: whether work running in `checkout` (an orchestrator's checkout, a waiting plan's `repoRoot`) is this
 /// checkout's at `repo_root`, as [`session_matches_scope`] decides for a session working there: the same path, or
-/// inside it.
-pub fn checkout_in_scope(checkout: &str, repo_root: &str) -> bool {
-    is_path_inside(repo_root, checkout)
+/// inside it and not another repository ([`nested_repository`]).
+pub fn checkout_in_scope(checkout: &str, repo_root: &str, is_main_checkout: impl Fn(&str) -> bool) -> bool {
+    is_path_inside(repo_root, checkout) && !nested_repository(repo_root, checkout, is_main_checkout)
 }
 
 /// Not in the TS: the sessions [`session_matches_scope`] keeps, and every descendant of one, in list order.
 ///
 /// A sub-session started in a new worktree keeps its parent's `repoRoot`, which is not this checkout when the parent
 /// was itself launched from another one, so it would otherwise leave the sidebar it was created from.
-pub fn sessions_in_scope<'a, S: SessionLike>(sessions: &'a [S], repo_root: &str) -> Vec<&'a S> {
+pub fn sessions_in_scope<'a, S: SessionLike>(
+    sessions: &'a [S],
+    repo_root: &str,
+    is_main_checkout: impl Fn(&str) -> bool,
+) -> Vec<&'a S> {
     let matching: HashSet<&str> = sessions
         .iter()
         .map(SessionLike::session)
-        .filter(|session| session_matches_scope(session, repo_root))
+        .filter(|session| session_matches_scope(session, repo_root, &is_main_checkout))
         .map(|session| session.id.as_str())
         .collect();
     let parents: HashMap<&str, Option<&str>> = sessions
@@ -124,6 +145,12 @@ pub(crate) mod tests {
         serde_json::from_value(full).map_err(|error| error.to_string())
     }
 
+    /// No path is a main checkout: the scope rules as they were before nested repositories were told apart (the
+    /// recorded cases' paths do not exist).
+    fn no_checkouts(_: &str) -> bool {
+        false
+    }
+
     #[test]
     fn is_path_inside_parity() {
         replay("sessionScope/isPathInside", |case: &Case| {
@@ -135,7 +162,7 @@ pub(crate) mod tests {
     fn session_matches_scope_parity() {
         replay("sessionScope/sessionMatchesScope", |case: &Case| {
             let session = partial_session(&deckhand_testkit::tags::untag(case.arg(0)))?;
-            Ok::<_, String>(session_matches_scope(&session, case.arg_str(1)?))
+            Ok::<_, String>(session_matches_scope(&session, case.arg_str(1)?, no_checkouts))
         });
     }
 
@@ -175,7 +202,7 @@ pub(crate) mod tests {
             ),
         ];
         for (name, record, scope, expected) in cases {
-            assert_eq!(session_matches_scope(record, scope), expected, "{name}");
+            assert_eq!(session_matches_scope(record, scope, no_checkouts), expected, "{name}");
         }
         let paths = [
             ("/a/b", "/a/b", true),
@@ -191,18 +218,87 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_checkout_is_this_one_when_it_is_the_same_path_or_inside_it() {
-        assert!(checkout_in_scope("/repos/main", "/repos/main/"), "the same checkout");
+    fn a_repository_inside_this_checkout_keeps_its_sessions_to_itself() {
+        // `/dev/tools` is a Git repository with another one, `/dev/tools/app`, inside it; `/dev/tools/.worktrees/fix` is a
+        // linked worktree of `/dev/tools`, not a main checkout.
+        let main_checkouts = |path: &str| ["/dev/tools", "/dev/tools/app"].contains(&path);
+        let session = |id: &str, parent: Option<&str>, repo_root: &str, cwd: &str| {
+            partial_session(&json!({"id": id, "parentSessionId": parent, "repoRoot": repo_root, "cwd": cwd})).unwrap()
+        };
+        let list = [
+            session("app", None, "/dev/tools/app", "/dev/tools/app"),
+            session("app-sub", Some("app"), "/dev/tools/app", "/dev/tools/app/crates/ui"),
+            session("tools", None, "/dev/tools", "/dev/tools"),
+            session("tools-subfolder", None, "/dev/tools", "/dev/tools/scripts"),
+            session(
+                "tools-worktree",
+                None,
+                "/dev/tools/.worktrees/fix",
+                "/dev/tools/.worktrees/fix",
+            ),
+            session("deleted-checkout", None, "/dev/tools/gone", "/dev/tools/gone"),
+        ];
+        let ids = |root: &str| -> Vec<String> {
+            sessions_in_scope(&list, root, main_checkouts)
+                .into_iter()
+                .map(|session| session.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids("/dev/tools"),
+            ["tools", "tools-subfolder", "tools-worktree", "deleted-checkout"],
+            "the outer repository lists its own sessions, its worktree's and a deleted checkout's, not the inner one's"
+        );
+        assert_eq!(
+            ids("/dev/tools/app"),
+            ["app", "app-sub"],
+            "the inner repository lists its own"
+        );
         assert!(
-            checkout_in_scope("/repos/main/.worktrees/x", "/repos/main"),
+            !session_matches_scope(&list[0], "/dev/tools/", main_checkouts),
+            "a trailing slash changes nothing"
+        );
+        assert!(
+            session_matches_scope(&list[0], "/dev/tools", no_checkouts),
+            "without knowing it is a repository, a session inside is this checkout's as before"
+        );
+    }
+
+    #[test]
+    fn a_checkout_is_this_one_when_it_is_the_same_path_or_inside_it() {
+        assert!(
+            checkout_in_scope("/repos/main", "/repos/main/", no_checkouts),
+            "the same checkout"
+        );
+        assert!(
+            checkout_in_scope("/repos/main/.worktrees/x", "/repos/main", no_checkouts),
             "a worktree inside it, as its sessions are listed"
         );
-        assert!(!checkout_in_scope("/worktrees/fix", "/repos/main"), "another worktree");
         assert!(
-            !checkout_in_scope("/repos/main", "/repos/main/.worktrees/x"),
+            !checkout_in_scope("/worktrees/fix", "/repos/main", no_checkouts),
+            "another worktree"
+        );
+        assert!(
+            !checkout_in_scope("/repos/main", "/repos/main/.worktrees/x", no_checkouts),
             "the main checkout from a worktree"
         );
-        assert!(!checkout_in_scope("/repos/main-x", "/repos/main"), "a name prefix");
+        assert!(
+            !checkout_in_scope("/repos/main-x", "/repos/main", no_checkouts),
+            "a name prefix"
+        );
+        let main_checkouts = |path: &str| ["/dev/tools", "/dev/tools/app"].contains(&path);
+        assert!(
+            !checkout_in_scope("/dev/tools/app", "/dev/tools", main_checkouts),
+            "another repository inside it"
+        );
+        assert!(
+            checkout_in_scope("/dev/tools/.worktrees/fix", "/dev/tools", main_checkouts),
+            "its own worktree inside it"
+        );
+        assert!(
+            checkout_in_scope("/dev/tools/app", "/dev/tools/app/", main_checkouts),
+            "the inner one itself"
+        );
     }
 
     #[test]
@@ -224,12 +320,12 @@ pub(crate) mod tests {
             session("cycle-b", Some("cycle-a"), "/wt/base", "/wt/b"),
         ];
         let ids = |root: &str| -> Vec<String> {
-            sessions_in_scope(&list, root)
+            sessions_in_scope(&list, root, no_checkouts)
                 .into_iter()
                 .map(|session| session.id.clone())
                 .collect()
         };
-        assert!(!session_matches_scope(&list[1], "/wt/feature"));
+        assert!(!session_matches_scope(&list[1], "/wt/feature", no_checkouts));
         assert_eq!(ids("/wt/feature"), ["parent", "child", "grandchild"]);
         // The checkout the parent was launched from keeps all of them.
         assert_eq!(

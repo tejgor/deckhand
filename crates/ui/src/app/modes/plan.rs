@@ -32,6 +32,7 @@ use deckhand_core::session_scope::checkout_in_scope;
 use deckhand_protocol::data::{AttachTarget, PendingPlan, PlanDecision, RightPaneTab, SessionStatus, UiExitResult};
 use deckhand_protocol::events::PlanSettled;
 use deckhand_sys::async_util::Timer;
+use deckhand_sys::git::is_main_checkout;
 
 use crate::app::modes::{browse, preview_focus};
 use crate::app::state::{App, DialogState, Mode};
@@ -121,7 +122,7 @@ fn parked(plan: &PendingPlan) -> bool {
 /// sessions the plan creates ([`checkout_in_scope`], as for sessions). A plan of another checkout of the repository
 /// never opens by itself here: the header only says where it waits, and `P` opens it when this checkout has none.
 pub fn ours(app: &App, plan: &PendingPlan) -> bool {
-    checkout_in_scope(&plan.repo_root, &app.props.repo_root)
+    checkout_in_scope(&plan.repo_root, &app.props.repo_root, is_main_checkout)
 }
 
 /// The oldest new plan (not put aside) of this checkout: the one that opens by itself.

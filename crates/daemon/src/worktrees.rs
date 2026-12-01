@@ -21,6 +21,7 @@ use deckhand_protocol::data::{
 };
 use deckhand_protocol::records::WorktreeRecord;
 use deckhand_protocol::wire::{CwdRequest, DeleteWorktree};
+use deckhand_sys::git::is_main_checkout;
 use deckhand_sys::git::{
     BranchWhere, WorktreeInfo, delete_local_branch, find_repo_root, list_worktrees, prune_worktrees, remove_worktree,
     resolve_default_branch,
@@ -495,7 +496,7 @@ impl Daemon {
         sessions
             .into_iter()
             .filter(|session| {
-                session_matches_scope(session, root)
+                session_matches_scope(session, root, is_main_checkout)
                     || key
                         .as_ref()
                         .is_some_and(|key| server.repo_keys.get(&path::resolve(&session.repo_root)) == Some(key))

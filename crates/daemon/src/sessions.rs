@@ -35,6 +35,7 @@ use deckhand_protocol::wire::{
 use deckhand_protocol::{KeyOrder, Ordered};
 use deckhand_sys::agent_path::{agy_launch_args, integration_args};
 use deckhand_sys::async_util::{Timer, spawn};
+use deckhand_sys::git::is_main_checkout;
 use deckhand_sys::git::{
     branch_creation_commit, create_worktree_for_session, current_branch, delete_local_branch, find_git_common_dir,
     find_repo_root, head_sha, list_worktrees, remove_worktree,
@@ -514,7 +515,7 @@ impl Daemon {
     /// TS: InkDaemon.sessionsForRepo (in sidebar order). Not in the TS: with their sub-sessions wherever those work.
     pub fn sessions_for_repo(&self, repo_root: &str) -> Vec<Ordered<SessionRecord>> {
         let all = self.all_sessions();
-        let matching: Vec<&Ordered<SessionRecord>> = sessions_in_scope(&all, repo_root);
+        let matching: Vec<&Ordered<SessionRecord>> = sessions_in_scope(&all, repo_root, is_main_checkout);
         sort_sessions_for_sidebar(&matching)
             .into_iter()
             .map(|session| (*session).clone())
@@ -2984,6 +2985,30 @@ mod tests {
         assert_eq!(ids(daemon.sessions_for_repo("/r")), ["early", "child", "late"]);
         assert_eq!(ids(daemon.sessions_for_repo("/o/")), ["other"]);
         assert_eq!(ids(daemon.handle_list().unwrap()).len(), 4);
+    }
+
+    #[test]
+    fn a_repository_inside_another_lists_its_sessions_only_in_its_own_checkout() {
+        // `tools` is a Git repository and so is `tools/app` inside it (each `.git` a directory).
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = daemon(dir.path());
+        let tools = dir.path().join("tools").to_string_lossy().into_owned();
+        let app = format!("{tools}/app");
+        for checkout in [&tools, &app] {
+            std::fs::create_dir_all(format!("{checkout}/.git")).unwrap();
+        }
+        daemon.set_session(record(json!({"id": "app", "repoRoot": app, "cwd": app})));
+        daemon.set_session(record(
+            json!({"id": "app-sub", "parentSessionId": "app", "repoRoot": app, "cwd": format!("{app}/src")}),
+        ));
+        daemon.set_session(record(
+            json!({"id": "tools", "repoRoot": tools, "cwd": format!("{tools}/scripts")}),
+        ));
+        let ids = |sessions: Vec<Ordered<SessionRecord>>| -> Vec<String> {
+            sessions.iter().map(|session| session.id.clone()).collect()
+        };
+        assert_eq!(ids(daemon.sessions_for_repo(&tools)), ["tools"]);
+        assert_eq!(ids(daemon.sessions_for_repo(&app)), ["app", "app-sub"]);
     }
 
     #[test]
