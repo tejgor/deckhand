@@ -241,16 +241,19 @@ fn to_int32(value: f64) -> i32 {
     wrapped as i32
 }
 
-/// TS: app.tsx parseMouseWheel: the net wheel movement in a chunk of raw input (SGR and legacy reports).
+/// TS: app.tsx parseMouseWheel: the net vertical wheel movement in a chunk of raw input (SGR and legacy reports).
+/// Not in the TS: horizontal wheel reports (66 left, 67 right) are ignored; the TS counted them as up and down, so a
+/// trackpad's sideways drift (Ghostty reports it) shook a slow scroll back and forth.
 pub fn parse_mouse_wheel(input: &str) -> Option<MouseWheel> {
     let mut up = 0usize;
     let mut down = 0usize;
     let mut count = |button: i32| {
+        // The wheel flag (64) plus the button in the low two bits; Shift, Alt and Ctrl (4, 8, 16) may be set too.
         if button & 64 == 64 {
-            if button & 1 == 1 {
-                down += 1;
-            } else {
-                up += 1;
+            match button & 3 {
+                0 => up += 1,
+                1 => down += 1,
+                _ => {}
             }
         }
     };
@@ -2043,6 +2046,25 @@ mod tests {
         );
         assert_eq!(parse_mouse_wheel("abc"), None);
         assert_eq!(parse_mouse_wheel("\u{1b}[<0;1;1M"), None);
+        // Horizontal wheel (66 left, 67 right; legacy 98/99) is not vertical movement: a slow trackpad scroll's
+        // sideways drift must not move the view back and forth.
+        assert_eq!(parse_mouse_wheel("\u{1b}[<66;1;1M\u{1b}[<67;1;1M\u{1b}[<67;1;1M"), None);
+        assert_eq!(parse_mouse_wheel("\u{1b}[M\u{62}!!\u{1b}[M\u{63}!!"), None);
+        assert_eq!(
+            parse_mouse_wheel("\u{1b}[<65;1;1M\u{1b}[<66;1;1M\u{1b}[<65;1;1M\u{1b}[<67;1;1M"),
+            Some(MouseWheel {
+                direction: WheelDirection::Down,
+                count: 2
+            })
+        );
+        // Modifiers keep the direction: Shift+wheel up (68), Ctrl+wheel down (81).
+        assert_eq!(
+            parse_mouse_wheel("\u{1b}[<68;1;1M\u{1b}[<81;1;1M\u{1b}[<81;1;1M"),
+            Some(MouseWheel {
+                direction: WheelDirection::Down,
+                count: 1
+            })
+        );
         // As many up as down: TS reports down by zero.
         assert_eq!(
             parse_mouse_wheel("\u{1b}[<64;1;1M\u{1b}[<65;1;1m"),
