@@ -30,7 +30,7 @@
 │ Loose thoughts for the repository · enter edits it · ctrl+p there makes a checkbox a line      │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
 ── hint
-enter edit • E open in editor • f only with text • tab list
+enter edit • E open in editor • f only with text • / search • tab list
 ── styles
 row 0: 0..98 fg=5
 row 1: 0..1 fg=5, 2..9 fg=6 bold, 9..16 fg=8, 90..96 fg=8, 97..98 fg=5

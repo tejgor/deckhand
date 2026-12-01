@@ -337,11 +337,12 @@ The restart checklist (also shown on connecting after the daemon stopped with se
 | `w` | Move the line: to the backlog, under another line (**Lines**), or onto a session (**Sessions**: its line, or a step of it when it has one); `tab` switches, `/` searches |
 | `o` | Select the session on the line |
 | `c` | Hide or show the line's lines (on a line without any: its parent's). A finished tree under **Done** shows only its top line until `c` shows its lines |
+| `/` | Search the lines by title, note and brief, finished ones too, each shown under the lines above it (in the Notes view: the notes). While typing, `↑`/`↓`, `ctrl+p`/`ctrl+n` or `ctrl+k`/`ctrl+j` move; `enter` keeps the search and `esc` clears it |
 | `v` | Show only the selected session's line (or its nearest ancestor's), or everything again |
 | `tab` | Switch to the Notes view, and back |
 | `E` | Open the line's note in Cursor or VS Code (on an empty row: the list's file) |
 | `pgdn` / `pgup`, `ctrl+d` / `ctrl+u` | Half a list down / up |
-| `esc`, `h`, `←` | Back |
+| `esc`, `h`, `←` | Back (`esc` clears a search first) |
 
 While editing, `enter` saves from the title and `ctrl+s` from the note; `esc` saves too (as in the notes editor), and with an empty title it just closes. A note is saved only if nobody changed it meanwhile; if somebody did, the editor keeps your text and `ctrl+s` saves it over theirs. `ctrl+p` in a note makes the open checkbox under the cursor a line (under the note's line; from the scratchpad, in the backlog).
 
@@ -352,6 +353,7 @@ While editing, `enter` saves from the title and `ctrl+s` from the note; `esc` sa
 | `enter` | Open the note where it is edited: the scratchpad or a line's note in the board's editor, a session's note in its Notes tab |
 | `f` | Show only notes with text, or every note again |
 | `v` | Show only the selected session's line and notes, or all of them |
+| `/` | Search the notes by name and text (each shows only its lines that hold a word of the search); the board's search carries over with `tab` |
 | `E` | Open the note in Cursor or VS Code |
 | `tab`, `esc`, `h`, `←` | Back to the list |
 
@@ -374,7 +376,8 @@ While editing, `enter` saves from the title and `ctrl+s` from the note; `esc` sa
 | `M` | Mark it merged, or clear the marker |
 | `E` | Open it in Cursor or VS Code |
 | `R` | Check them all again |
-| `esc`, `h`, `←` | Back (in a DELETE prompt, `esc` goes back to the choices) |
+| `/` | Search by branch, path or the names of its sessions (while typing, `↑`/`↓` move; `enter` keeps it, `esc` clears it). `x` on the **Merged · safe to delete** heading waits until the search is cleared |
+| `esc`, `h`, `←` | Back (`esc` clears a search first; in a DELETE prompt, `esc` goes back to the choices) |
 
 ## Git changes
 
@@ -393,5 +396,6 @@ On the Git tab, `→` (or `l`) browses the worktree's changes and the files its 
 | `J` | Scroll the diff preview down |
 | `K` | Scroll the diff preview up |
 | `pgdn` / `pgup`, `ctrl+d` / `ctrl+u` | Scroll the diff preview a page |
+| `/` | Search the files by path (a rename's old path too): only the matches are listed and selected. While typing, `↑`/`↓`, `ctrl+p`/`ctrl+n` or `ctrl+k`/`ctrl+j` move; `enter` keeps the search and `esc` clears it. `a` and `A` wait until it is cleared, since they act on every file |
 | `o` | Attach lazygit (commits, discards, hunks, branches, history) |
-| `esc`, `←`, `h` | Back to the session list |
+| `esc`, `←`, `h` | Back to the session list (`esc` clears a search first) |

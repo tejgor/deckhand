@@ -16,6 +16,7 @@ use deckhand_core::display::{
 };
 use deckhand_core::jsstr::{date, js_len, js_pad_end, path};
 use deckhand_core::key::Input;
+use deckhand_core::search::Terms;
 use deckhand_core::session_lines::{open_lines, tried_text};
 use deckhand_core::sidebar_model::format_age;
 use deckhand_core::task_list::TaskList;
@@ -34,6 +35,7 @@ use crate::app::modes::confirm::default_merge_target;
 use crate::app::state::App;
 use crate::flow::{Flow, FlowCx, FlowEffect};
 use crate::keymap::{Binding, HelpRef, KeySpec, Keymap, NamedKey};
+use crate::list_search::{ListSearch, SearchKey};
 use crate::panes::cleanup::cleanup_loss_lines;
 use crate::panes::menu::{SelectableRowProps, selectable_row};
 use crate::primitives::{
@@ -605,6 +607,54 @@ pub struct WorktreesFlow {
     pub top: usize,
     /// Not in the TS: how far the confirmation's body is scrolled (J/K, PgUp/PgDn), and how it scrolled when last drawn.
     pub confirm_scroll: (usize, DialogScroll),
+    /// Not in the TS: the search (/): by branch, path and the names of its sessions.
+    pub search: ListSearch,
+}
+
+/// Not in the TS: `rows` under a search: the worktrees whose branch, path or sessions' names match, under their
+/// groups' headings (counting the matches); a group without one is left out.
+pub fn searched_worktree_rows(rows: Vec<WorktreeRow>, sessions: &[&SessionRecord], terms: &Terms) -> Vec<WorktreeRow> {
+    if terms.is_empty() {
+        return rows;
+    }
+    let matches = |entry: &WorktreeOverviewEntry| {
+        let names: Vec<String> = sessions_of(entry, sessions)
+            .into_iter()
+            .map(|session| display_session_title(session, sessions))
+            .collect();
+        let mut fields = vec![entry.branch.as_str(), entry.path.as_str()];
+        fields.extend(names.iter().map(String::as_str));
+        terms.matches(&fields)
+    };
+    let mut out: Vec<WorktreeRow> = Vec::new();
+    let mut heading: Option<usize> = None;
+    for row in rows {
+        match row {
+            WorktreeRow::Heading { group, .. } => {
+                if heading.is_some_and(|at| at == out.len() - 1) {
+                    out.pop();
+                }
+                heading = Some(out.len());
+                out.push(WorktreeRow::Heading { group, count: 0 });
+            }
+            WorktreeRow::Worktree { ref entry, .. } if matches(entry) => {
+                if let Some(WorktreeRow::Heading { count, .. }) = heading.and_then(|at| out.get_mut(at)) {
+                    *count += 1;
+                }
+                out.push(row);
+            }
+            WorktreeRow::Worktree { .. } | WorktreeRow::Empty { .. } => {}
+        }
+    }
+    if heading.is_some_and(|at| at + 1 == out.len()) {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push(WorktreeRow::Empty {
+            text: "No worktree matches the search · esc clears it".to_owned(),
+        });
+    }
+    out
 }
 
 /// The worktree manager's keys (keysDocumented: each must be in the guide's Worktrees topic).
@@ -666,6 +716,11 @@ pub static KEYMAP: Keymap = &[
     Binding {
         keys: &[KeySpec::Char("M")],
         action: "mark it merged or clear the marker",
+        help: HelpRef::Topic("Worktrees"),
+    },
+    Binding {
+        keys: &[KeySpec::Char("/")],
+        action: "search by branch, path or session",
         help: HelpRef::Topic("Worktrees"),
     },
     Binding {
@@ -810,6 +865,7 @@ impl WorktreesFlow {
     /// TS: WorktreesFlow.open (W): loads the list, the selection on `select_path` when listed.
     pub fn open(&mut self, select_path: Option<&str>, props: &WorktreesFlowProps<'_>, cx: &mut FlowCx<App, Self>) {
         self.confirm = None;
+        self.search.clear();
         self.selected = match select_path.filter(|path| !path.is_empty()) {
             Some(path) => (Some(format!("wt:{path}")), 0),
             None => (None, 0),
@@ -881,7 +937,33 @@ impl WorktreesFlow {
             }
             live
         });
-        worktree_rows(live.as_ref(), props.sessions, now)
+        searched_worktree_rows(
+            worktree_rows(live.as_ref(), props.sessions, now),
+            props.sessions,
+            &self.search.terms(),
+        )
+    }
+
+    /// Keys while typing the search: ↑/↓ move among the matches; a new query selects the first match unless the
+    /// selected row still is one.
+    fn search_input(&mut self, input: &Input, props: &WorktreesFlowProps<'_>) {
+        let view = self.view(props, date::now_ms());
+        match self.search.type_key(input) {
+            SearchKey::Up => self.move_by(&view, -1),
+            SearchKey::Down => self.move_by(&view, 1),
+            SearchKey::Changed | SearchKey::Kept => {
+                let view = self.view(props, date::now_ms());
+                let listed = self.selected.0.as_deref().is_some_and(|key| {
+                    view.rows
+                        .iter()
+                        .any(|row| worktree_row_key(row).as_deref() == Some(key))
+                });
+                if !listed && let Some(&first) = view.selectable.first() {
+                    self.select(&view, first);
+                }
+            }
+            SearchKey::Ignored => {}
+        }
     }
 
     /// TS: the derived `rows`, `selectable` and `current` of a render.
@@ -1464,7 +1546,31 @@ impl WorktreesFlow {
         } else {
             THEME.muted
         };
-        out.push(line(status, TextStyle::fg(status_color), inner));
+        // Not in the TS: the search takes the status line while it is on (not while something is deleted).
+        if self.search.active() && self.working.is_none() {
+            let matched = rows
+                .iter()
+                .filter(|row| matches!(row, WorktreeRow::Worktree { .. }))
+                .count();
+            let count = if self.search.query.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " · {matched} of {} worktrees",
+                    self.overview.as_ref().map_or(0, |o| o.entries.len())
+                )
+            };
+            out.push(truncate_row(
+                &[
+                    Seg::new(self.search.label(), TextStyle::fg(THEME.active)),
+                    Seg::new(count, muted),
+                ],
+                inner,
+                Wrap::TruncateEnd,
+            ));
+        } else {
+            out.push(line(status, TextStyle::fg(status_color), inner));
+        }
         for offset in 0..list_rows {
             let index = top + offset;
             match rows.get(index) {
@@ -1504,8 +1610,21 @@ impl Flow<App> for WorktreesFlow {
             self.confirm_input(props, input, cx);
             return;
         }
+        if self.search.typing {
+            self.search_input(input, props);
+            return;
+        }
         let key = &input.key;
         let text = input.input.as_str();
+        if text == "/" {
+            self.search.start();
+            return;
+        }
+        // Not in the TS: Esc clears a search before it goes back.
+        if key.escape && self.search.active() {
+            self.search.clear();
+            return;
+        }
         let view = self.view(props, date::now_ms());
         // Not in the TS: h and ← go back too, as from every pane.
         if key.escape || key.left_arrow || text == "h" {
@@ -1549,6 +1668,13 @@ impl Flow<App> for WorktreesFlow {
             return;
         }
         if text == "x" {
+            if view.on_ready() && !self.search.query.is_empty() {
+                cx.set_status(
+                    "x on the heading deletes the whole group, not just the matches: esc clears the search first"
+                        .to_owned(),
+                );
+                return;
+            }
             if view.on_ready() {
                 let targets: Vec<WorktreeOverviewEntry> = bulk_targets(&view.rows).into_iter().cloned().collect();
                 if targets.is_empty() {
@@ -1720,7 +1846,12 @@ impl Flow<App> for WorktreesFlow {
             let parts = [HintPart::from("enter choose"), HintPart::from("esc cancel")];
             return fit_hint(&parts, width, HINT_SEPARATOR);
         }
+        if self.search.typing {
+            let parts = ["type to search", "enter done", "↑↓ move", "esc clear"].map(HintPart::from);
+            return fit_hint(&parts, width, HINT_SEPARATOR);
+        }
         let on_ready = self.view(props, date::now_ms()).on_ready();
+        let searched = !self.search.query.is_empty();
         let parts = [
             if on_ready {
                 part("x delete them all", Some("x delete all"), None)
@@ -1730,8 +1861,17 @@ impl Flow<App> for WorktreesFlow {
             part("enter its session", Some("enter session"), Some(1)),
             part("M merged", None, Some(2)),
             part("E open in editor", Some("E editor"), Some(1)),
+            part(
+                if searched { "/ edit search" } else { "/ search" },
+                Some("/ search"),
+                Some(1),
+            ),
             part("R refresh", None, Some(3)),
-            part("esc back", None, Some(2)),
+            if searched {
+                part("esc clear search", Some("esc clear"), None)
+            } else {
+                part("esc back", None, Some(2))
+            },
         ];
         fit_hint(&parts, width, HINT_SEPARATOR)
     }
@@ -1955,6 +2095,71 @@ mod tests {
     fn keys_are_in_the_worktrees_topic() {
         assert!(undocumented_in_topic(KEYMAP, "Worktrees").is_empty());
         assert!(unknown_topics(KEYMAP).is_empty());
+    }
+
+    #[test]
+    fn slash_searches_by_branch_path_or_session_and_guards_the_bulk_delete() {
+        let records = sessions();
+        let refs: Vec<&SessionRecord> = records.iter().collect();
+        let props = props(&refs);
+        let mut flow = WorktreesFlow {
+            overview: Some(overview_record()),
+            ..WorktreesFlow::default()
+        };
+        let (mut cx, _rx) = cx();
+        let shown = |flow: &WorktreesFlow| -> Vec<String> {
+            flow.rows(&props, date::now_ms())
+                .iter()
+                .map(|row| match row {
+                    WorktreeRow::Heading { group, count } => format!("# {} {count}", group_title(*group)),
+                    WorktreeRow::Worktree { entry, .. } => entry.branch.clone(),
+                    WorktreeRow::Empty { text } => text.clone(),
+                })
+                .collect()
+        };
+        let all = shown(&flow);
+        flow.handle_input(&props, &Input::text("/"), &mut cx);
+        assert!(flow.search.typing);
+        // Letters are text (x deletes nothing); a session's name finds its worktree.
+        flow.handle_input(&props, &Input::text("SHIPPED x"), &mut cx);
+        assert!(flow.confirm.is_none());
+        assert_eq!(
+            shown(&flow),
+            ["No worktree matches the search · esc clears it"],
+            "every word must match"
+        );
+        flow.search.query = "shipped".to_owned();
+        assert_eq!(shown(&flow), ["# Merged · safe to delete 1", "deckhand/shipped"]);
+        flow.search.query = "scratch".to_owned();
+        assert_eq!(shown(&flow)[1], "scratch");
+        assert_eq!(shown(&flow).len(), 2);
+        flow.search.query = "/wt/".to_owned();
+        assert_eq!(shown(&flow).len(), 4, "{:?}", shown(&flow));
+        flow.search.query = "nothing".to_owned();
+        assert_eq!(shown(&flow), ["No worktree matches the search · esc clears it"]);
+        // Kept: x on the ready heading would delete hidden worktrees too.
+        flow.search = ListSearch {
+            query: "shipped".to_owned(),
+            typing: false,
+        };
+        flow.selected = (None, 0);
+        flow.handle_input(&props, &Input::text("x"), &mut cx);
+        assert!(flow.confirm.is_none());
+        assert!(flow.hint(&props, 200).contains("esc clear search"));
+        // Esc clears it before going back.
+        flow.handle_input(
+            &props,
+            &Input::key(
+                "",
+                Key {
+                    escape: true,
+                    ..Key::NONE
+                },
+            ),
+            &mut cx,
+        );
+        assert_eq!(flow.search, ListSearch::default());
+        assert_eq!(shown(&flow), all);
     }
 
     #[test]
@@ -2200,7 +2405,7 @@ mod tests {
         assert_eq!(current(&flow), Some(0));
         assert_eq!(
             flow.hint(&props, 200),
-            "x delete them all • enter its session • M merged • E open in editor • R refresh • esc back"
+            "x delete them all • enter its session • M merged • E open in editor • / search • R refresh • esc back"
         );
         flow.handle_input(&props, &Input::text("j"), &mut cx);
         assert_eq!(current(&flow), Some(1));

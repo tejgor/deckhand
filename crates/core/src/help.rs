@@ -324,8 +324,8 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 note: "One list per repository; lines nest. A session is on at most one line: its lines are its steps (1/3). The backlog is the top-level lines nobody is on.",
             },
             HelpLine::Key {
-                keys: "b  v",
-                text: "The list: open lines as a tree (who is on each, ✎ a brief), then done / only the selected session's line",
+                keys: "b  v  /",
+                text: "The list: open lines as a tree (who is on each, ✎ a brief), then done / only the selected session's line / search it",
             },
             HelpLine::Key {
                 keys: "a  A",
@@ -371,8 +371,8 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "On the \"Merged · safe to delete\" heading: delete all of them and their branches, one confirmation",
             },
             HelpLine::Key {
-                keys: "Enter  o",
-                text: "Select its session in the sidebar",
+                keys: "Enter  o  /",
+                text: "Select its session / search by branch, path or session",
             },
             HelpLine::Key {
                 keys: "M  E",
@@ -426,8 +426,8 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "Open it in Cursor / VS Code at its first change",
             },
             HelpLine::Key {
-                keys: "J K",
-                text: "Scroll its diff (Page Up/Down: a page)",
+                keys: "J K  /",
+                text: "Scroll its diff (PgUp/PgDn: a page) / search the files by path",
             },
             HelpLine::Heading {
                 heading: "Inside i (Esc closes; ↑↓ and j k move through it, J/K or PgUp/PgDn a page)",

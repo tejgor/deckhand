@@ -1158,17 +1158,22 @@ impl App {
             // Not in the TS: the plan dialog's note for the orchestrator, after the first `x`.
             Mode::ConfirmPlan => self.plans.cancelling.is_some(),
             Mode::PickWorktree => self.create.worktree_typing,
+            Mode::ChangesFocus => self.flows.changes.search.typing,
             Mode::Help => self.flows.help.typing,
             Mode::Tasks => {
                 let tasks = &self.flows.tasks;
-                tasks.editor.is_some() || tasks.picker.as_ref().is_some_and(|picker| picker.typing)
+                tasks.editor.is_some()
+                    || tasks.search.typing
+                    || tasks.picker.as_ref().is_some_and(|picker| picker.typing)
             }
-            Mode::Worktrees => self
-                .flows
-                .worktrees
-                .confirm
-                .as_ref()
-                .is_some_and(|confirm| confirm.override_.is_some()),
+            Mode::Worktrees => {
+                let worktrees = &self.flows.worktrees;
+                worktrees.search.typing
+                    || worktrees
+                        .confirm
+                        .as_ref()
+                        .is_some_and(|confirm| confirm.override_.is_some())
+            }
             _ => false,
         }
     }
@@ -1977,6 +1982,37 @@ mod tests {
             },
         ));
         assert_eq!(app.connection.exit, Some(UiExitResult::Quit));
+    }
+
+    #[test]
+    fn the_list_searches_take_letters_as_text_and_a_first_ctrl_c_clears_them() {
+        let ctrl_c = Input::key(
+            "c",
+            Key {
+                ctrl: true,
+                ..Key::NONE
+            },
+        );
+        for mode in [Mode::Tasks, Mode::Worktrees, Mode::ChangesFocus] {
+            let (mut app, _rx) = app(AppProps::default());
+            app.data.repo_sessions = vec![session("a", "A", SessionStatus::Running)];
+            app.set_selected_id(Some("a".to_owned()));
+            app.set_mode(mode);
+            let search = |app: &App| match mode {
+                Mode::Tasks => app.flows.tasks.search.clone(),
+                Mode::Worktrees => app.flows.worktrees.search.clone(),
+                _ => app.flows.changes.search.clone(),
+            };
+            app.handle_input(&Input::text("/"));
+            // q and x are text here: nothing quits or deletes.
+            app.handle_input(&Input::text("qx"));
+            assert_eq!(search(&app).query, "qx", "{mode:?}");
+            assert!(app.typing_in_field(), "{mode:?}");
+            app.handle_input(&ctrl_c);
+            assert_eq!(app.mode, mode);
+            assert!(!search(&app).active(), "{mode:?}: the first Ctrl+C cleared the search");
+            assert!(app.connection.exit.is_none(), "{mode:?}");
+        }
     }
 
     #[test]

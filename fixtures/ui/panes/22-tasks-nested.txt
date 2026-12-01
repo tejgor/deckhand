@@ -30,7 +30,7 @@
 │   keys live in the keychain                                                                    │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
 ── hint
-a add • A top • o session • w move • enter edit • space ✓ • c hide • v view • x remove • tab notes • E editor • esc back
+a add • A top • o session • w move • enter edit • space ✓ • c hide • v view • x remove • / search • tab notes • E editor
 ── styles
 row 0: 0..98 fg=5
 row 1: 0..1 fg=5, 2..9 fg=6 bold, 9..16 fg=8, 71..96 fg=8, 97..98 fg=5

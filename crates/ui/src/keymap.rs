@@ -156,13 +156,19 @@ pub fn documented_keys() -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// Every word of one topic: its key columns, descriptions, notes and headings (what flow keys are checked against).
+/// Every word of one topic: its key columns (and their space-separated keys), descriptions, notes and headings (what
+/// flow keys are checked against).
 pub fn topic_words(topic: &HelpTopic) -> BTreeSet<&'static str> {
     topic
         .lines
         .iter()
         .flat_map(|line| match *line {
-            HelpLine::Key { keys, text } => words(keys).into_iter().chain(words(text)).collect::<Vec<_>>(),
+            // The key column's tokens too: `/` is a key there, not a separator.
+            HelpLine::Key { keys, text } => words(keys)
+                .into_iter()
+                .chain(key_tokens(keys))
+                .chain(words(text))
+                .collect::<Vec<_>>(),
             HelpLine::Note { note } => words(note).into_iter().collect(),
             HelpLine::Heading { heading } => words(heading).into_iter().collect(),
         })

@@ -56,6 +56,7 @@ use crate::flows::notes::NotesFlowProps;
 use crate::flows::settings::is_settings_flow_mode;
 use crate::flows::tasks::TasksFlowProps;
 use crate::flows::worktrees::WorktreesFlowProps;
+use crate::list_search::ListSearch;
 use crate::panes::details::{DetailsPaneProps, render_details_pane};
 use crate::panes::dev::{DevPaneProps, render_dev_pane};
 use crate::panes::preview::{PreviewPaneProps, preview_body, render_preview_pane};
@@ -226,6 +227,8 @@ pub struct FooterHintInput<'a> {
     pub dev_switch: Option<&'a str>,
     /// Not in the TS: a plain folder (no Git) has no worktrees to list (`W`).
     pub plain_folder: bool,
+    /// Not in the TS: the Git tab's search while browsing its files.
+    pub changes_search: Option<&'a ListSearch>,
 }
 
 /// A hint part dropped at level `drop` (TS `{text, drop}`).
@@ -292,18 +295,35 @@ pub fn footer_hint(input: &FooterHintInput<'_>) -> String {
             width,
             HINT_SEPARATOR,
         ),
-        Mode::ChangesFocus => fit_hint(
+        Mode::ChangesFocus if input.changes_search.is_some_and(|search| search.typing) => fit_hint(
             &[
-                hint_short("space stage/unstage", "space stage"),
-                dropped_short("a/A stage/unstage all", "a/A all", 1),
-                hint_short("enter/E open in editor", "enter editor"),
-                dropped("J/K scroll diff", 2),
-                dropped("o lazygit", 1),
-                "← back".into(),
+                "type to search".into(),
+                "enter done".into(),
+                "↑↓ move".into(),
+                "esc clear".into(),
             ],
             width,
             HINT_SEPARATOR,
         ),
+        Mode::ChangesFocus => {
+            let searched = input.changes_search.is_some_and(|search| !search.query.is_empty());
+            let mut parts = vec![hint_short("space stage/unstage", "space stage")];
+            if !searched {
+                parts.push(dropped_short("a/A stage/unstage all", "a/A all", 1));
+            }
+            parts.extend([
+                hint_short("enter/E open in editor", "enter editor"),
+                dropped_short(if searched { "/ edit search" } else { "/ search" }, "/ search", 1),
+                dropped("J/K scroll diff", 2),
+                dropped("o lazygit", 1),
+                if searched {
+                    "esc clear search".into()
+                } else {
+                    "← back".into()
+                },
+            ]);
+            fit_hint(&parts, width, HINT_SEPARATOR)
+        }
         Mode::NotesFocus => input.notes_hint.unwrap_or("esc done").to_owned(),
         Mode::PickFilter => fit_hint(
             &[
@@ -474,6 +494,7 @@ fn footer_rows_for(app: &App, derived: &Derived) -> [Row; 2] {
                 terminal_action: terminal_action.as_ref(),
                 dev_switch: dev_switch.as_deref(),
                 plain_folder: app.props.plain_folder,
+                changes_search: Some(&app.flows.changes.search),
             });
             (text, THEME.hint)
         }
@@ -1568,6 +1589,7 @@ mod tests {
             terminal_action: None,
             dev_switch: None,
             plain_folder: false,
+            changes_search: None,
         })
     }
 
@@ -1618,6 +1640,7 @@ mod tests {
             terminal_action: Some(&on_action),
             dev_switch: None,
             plain_folder: false,
+            changes_search: None,
         });
         assert!(text.starts_with("enter open • v shell • "), "{text}");
     }
@@ -1635,6 +1658,7 @@ mod tests {
             terminal_action: None,
             dev_switch: None,
             plain_folder: false,
+            changes_search: None,
         };
         assert_eq!(footer_hint(&input(Mode::Tasks)), "");
         assert_eq!(footer_hint(&input(Mode::NotesFocus)), "esc done");

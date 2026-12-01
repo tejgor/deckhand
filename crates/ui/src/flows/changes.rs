@@ -9,7 +9,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use deckhand_client::live::{LiveClient, StageEntry};
-use deckhand_core::changes_model::{PreviousSelection, change_key, change_rows, group_offset, reselect, stage_mode};
+use deckhand_core::changes_model::{PreviousSelection, change_key, group_offset, reselect, stage_mode};
 use deckhand_core::display::error_message;
 use deckhand_core::jsstr::path;
 use deckhand_core::key::Input;
@@ -20,7 +20,11 @@ use deckhand_sys::desktop::open_in_editor;
 use crate::app::state::App;
 use crate::flow::{Flow, FlowCx, FlowEffect};
 use crate::keymap::{Binding, HelpRef, KeySpec, Keymap, NamedKey};
-use crate::panes::changes::{ChangesPaneProps, DiffState, changes_layout, diff_lines, render_changes_pane};
+use crate::list_search::{ListSearch, SearchKey};
+use crate::panes::changes::{
+    ChangesPaneProps, ChangesSearch, DiffState, changes_layout, diff_lines, matching_entries, render_changes_pane,
+    shown_rows,
+};
 use crate::press_again::PressAgain;
 
 /// TS: changesFlow.tsx DIFF_DEBOUNCE_MS: the selected entry's diff is fetched this long after the selection settles.
@@ -68,6 +72,8 @@ pub struct ChangesFlow {
     pub follow_deps: Option<(Option<String>, Option<usize>)>,
     /// Not in the TS: `a` or `A` waiting for a second press because it would undo partial staging.
     pub press_again: PressAgain<&'static str>,
+    /// Not in the TS: the search (/) of the files, while browsing them; the selection stays on a match.
+    pub search: ListSearch,
 }
 
 impl Default for ChangesFlow {
@@ -85,6 +91,7 @@ impl Default for ChangesFlow {
             diff_client: 0,
             follow_deps: None,
             press_again: PressAgain::default(),
+            search: ListSearch::default(),
         }
     }
 }
@@ -169,6 +176,11 @@ pub static KEYMAP: Keymap = &[
         action: "open the file in the editor",
         help: GUIDE,
     },
+    Binding {
+        keys: &[KeySpec::Char("/")],
+        action: "search the files",
+        help: GUIDE,
+    },
 ];
 
 /// The editor launcher (TS `openInEditor`; tests pass a stand-in so no editor starts).
@@ -197,9 +209,76 @@ impl ChangesFlow {
             .unwrap_or_default()
     }
 
-    /// The selected entry's index in `current().entries` (TS `selected`, via reselect).
+    /// Not in the TS: under a search, the entries that match (none without a query: every entry).
+    pub fn matches(&self, props: &ChangesFlowProps<'_>) -> Option<Vec<usize>> {
+        let terms = self.search.terms();
+        if terms.is_empty() {
+            return None;
+        }
+        Some(Self::current(props).map_or_else(Vec::new, |current| matching_entries(current, &terms)))
+    }
+
+    /// The selected entry's index in `current().entries` (TS `selected`, via reselect). Not in the TS: under a search,
+    /// always a match: the nearest one below (else above) the entry reselect finds, none when nothing matches.
     pub fn selected(&self, props: &ChangesFlowProps<'_>) -> Option<usize> {
-        reselect(Self::entries(props), &self.selection)
+        let selected = reselect(Self::entries(props), &self.selection);
+        let Some(matches) = self.matches(props) else {
+            return selected;
+        };
+        let at = selected.unwrap_or(0);
+        matches
+            .iter()
+            .copied()
+            .find(|index| *index >= at)
+            .or_else(|| matches.last().copied())
+    }
+
+    /// Moves the selection `delta` entries (`isize::MIN`: the first, `isize::MAX`: the last), clamped. Not in the TS:
+    /// under a search, among the matches.
+    fn step(&mut self, delta: isize, props: &ChangesFlowProps<'_>) {
+        let Some(matches) = self.matches(props) else {
+            let selected = self.selected(props).map_or(-1, to_isize);
+            let target = match delta {
+                isize::MIN => 0,
+                isize::MAX => to_isize(Self::entries(props).len()).saturating_sub(1),
+                _ => selected.saturating_add(delta),
+            };
+            self.move_to(target, props);
+            return;
+        };
+        let Some(last) = matches.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .selected(props)
+            .and_then(|selected| matches.iter().position(|index| *index == selected));
+        let to = match (delta, at) {
+            (isize::MIN, _) | (_, None) => 0,
+            (isize::MAX, _) => last,
+            (delta, Some(at)) => usize::try_from(to_isize(at).saturating_add(delta).max(0))
+                .unwrap_or(0)
+                .min(last),
+        };
+        if let Some(index) = matches.get(to) {
+            self.move_to(to_isize(*index), props);
+        }
+    }
+
+    /// Not in the TS: after the query changed, the selection on the match the list now shows.
+    fn select_a_match(&mut self, props: &ChangesFlowProps<'_>) {
+        if let Some(index) = self.selected(props) {
+            self.move_to(to_isize(index), props);
+        }
+    }
+
+    /// Keys while typing the search.
+    fn search_input(&mut self, input: &Input, props: &ChangesFlowProps<'_>) {
+        match self.search.type_key(input) {
+            SearchKey::Up => self.step(-1, props),
+            SearchKey::Down => self.step(1, props),
+            SearchKey::Changed | SearchKey::Kept => self.select_a_match(props),
+            SearchKey::Ignored => {}
+        }
     }
 
     /// The selected entry and its key (TS `entry`, `key`).
@@ -232,7 +311,9 @@ impl ChangesFlow {
             let deps = (key.clone(), selected);
             if self.follow_deps.as_ref() != Some(&deps) {
                 self.follow_deps = Some(deps);
-                if key != self.selection.key || selected != Some(self.selection.index) {
+                // Not in the TS: while a search matches nothing, the selection keeps its place for when it does again.
+                let unmatched = selected.is_none() && self.search.active();
+                if !unmatched && (key != self.selection.key || selected != Some(self.selection.index)) {
                     self.selection = PreviousSelection {
                         key: key.clone(),
                         index: selected.unwrap_or(0),
@@ -253,6 +334,12 @@ impl ChangesFlow {
                 self.session_id = session_id;
                 self.selection = PreviousSelection::default();
                 self.diff = None;
+                self.search.clear();
+                changed = true;
+            }
+            // Not in the TS: the search is the browsing's; the list in the tab shows every file.
+            if !props.focused && self.search.active() {
+                self.search.clear();
                 changed = true;
             }
             if !changed {
@@ -459,36 +546,48 @@ impl Flow<App> for ChangesFlow {
     type Props<'a> = ChangesFlowProps<'a>;
 
     fn handle_input(&mut self, props: &ChangesFlowProps<'_>, input: &Input, cx: &mut FlowCx<App, Self>) {
+        if self.search.typing {
+            self.search_input(input, props);
+            return;
+        }
         let key = &input.key;
         let text = input.input.as_str();
         let armed = self.press_again.take();
+        // Not in the TS: Esc clears a search before it goes back.
+        if key.escape && self.search.active() {
+            self.search.clear();
+            return;
+        }
         if key.escape || key.left_arrow || text == "h" {
             // Leaving focus ends the diff effect (TS: `focused` turns false).
             self.cancel_diff();
             self.diff_for = None;
+            self.search.clear();
             cx.exit();
+            return;
+        }
+        if text == "/" {
+            self.search.start();
             return;
         }
         if text == "o" {
             cx.emit(FlowEffect::AttachGit);
             return;
         }
-        // TS `selected` is -1 without a selection.
-        let selected = self.selected(props).map_or(-1, to_isize);
         if key.down_arrow || text == "j" {
-            self.move_to(selected.saturating_add(1), props);
+            self.step(1, props);
             return;
         }
         if key.up_arrow || text == "k" {
-            self.move_to(selected.saturating_sub(1), props);
+            self.step(-1, props);
             return;
         }
         if key.home || text == "g" {
-            self.move_to(0, props);
+            self.step(isize::MIN, props);
             return;
         }
         if key.end || text == "G" {
-            self.move_to(to_isize(Self::entries(props).len()).saturating_sub(1), props);
+            self.step(isize::MAX, props);
             return;
         }
         if text == "J" {
@@ -525,6 +624,14 @@ impl Flow<App> for ChangesFlow {
         // lazygit, say), since it would undo that.
         if text == "a" || text == "A" {
             let key = if text == "a" { "a" } else { "A" };
+            // Not in the TS: they act on every file, the ones the search hides too.
+            if !self.search.query.is_empty() {
+                cx.set_status(format!(
+                    "{key} {} every file, not just the matches: esc clears the search first (space acts on one)",
+                    if key == "a" { "stages" } else { "unstages" }
+                ));
+                return;
+            }
             let partly = partly_staged(Self::entries(props));
             if partly > 0 && armed != Some(key) {
                 self.press_again.arm(key);
@@ -549,8 +656,14 @@ impl Flow<App> for ChangesFlow {
     }
 
     fn render(&mut self, props: &ChangesFlowProps<'_>, buf: &mut Buffer, area: Rect) {
-        let rows = Self::current(props).map_or(0, |current| change_rows(current).len());
-        self.diff_rows = changes_layout(usize::from(area.width), usize::from(area.height), rows).diff_rows;
+        let search = (props.focused && self.search.active()).then(|| ChangesSearch {
+            label: self.search.label(),
+            matches: self.matches(props),
+        });
+        let rows = Self::current(props).map_or(0, |current| shown_rows(current, search.as_ref()).len());
+        let search_rows = usize::from(search.is_some());
+        self.diff_rows =
+            changes_layout(usize::from(area.width), usize::from(area.height), rows + search_rows).diff_rows;
         let selected = self.selected(props);
         let key = self.entry_and_key(props).map(|(_, key)| key);
         let diff = self.diff.as_ref().filter(|diff| Some(&diff.key) == key.as_ref());
@@ -561,6 +674,7 @@ impl Flow<App> for ChangesFlow {
             selected,
             diff,
             diff_scroll: self.diff_scroll,
+            search: search.as_ref(),
         };
         render_changes_pane(&pane, buf, area);
     }
@@ -761,6 +875,108 @@ mod tests {
             focused: false,
         };
         assert!(ChangesFlow::current(&none).is_some());
+    }
+
+    #[test]
+    fn slash_searches_the_files_and_the_selection_stays_on_a_match() {
+        local(async {
+            let (client, requests) = fake_daemon(|_| Err("no request expected".to_owned()));
+            let (mut app, _rx) = app(AppProps::default());
+            let s1 = session("s1", "One", SessionStatus::Running);
+            let mut entries = files(&[
+                ("staged", "src/auth.rs", "M"),
+                ("unstaged", "README.md", "M"),
+                ("unstaged", "src/login.rs", "M"),
+                ("untracked", "docs/auth.md", "?"),
+            ]);
+            // A rename matches by its old path too.
+            entries.push(json!({"group": "committed", "path": "src/session.rs", "status": "R",
+                "origPath": "src/auth_session.rs"}));
+            let changes = record("s1", Some("/repo"), &entries);
+            let p = props(Some(&client), &s1, &changes, true);
+            let key = |app: &mut App, input: Input| -> Option<String> {
+                let (_, effects) = call(app, |flow, cx| {
+                    flow.handle_input(&p, &input, cx);
+                    flow.sync(&p, cx);
+                });
+                app.apply_flow_effects(effects);
+                selected_path(&app.flows.changes, &p)
+            };
+            let (_, _) = call(&mut app, |flow, cx| flow.sync(&p, cx));
+            assert_eq!(key(&mut app, press("j")).as_deref(), Some("README.md"));
+            key(&mut app, press("/"));
+            app.mode = crate::app::state::Mode::ChangesFocus;
+            assert!(
+                app.flows.changes.search.typing && app.typing_in_field(),
+                "a first ctrl+c clears it"
+            );
+            // Typing selects the nearest match below; j and k are text.
+            assert_eq!(key(&mut app, press("AUTH")).as_deref(), Some("docs/auth.md"));
+            // j is text: nothing matches "AUTHj", so nothing is selected (backspace brings the match back).
+            assert_eq!(key(&mut app, press("j")), None);
+            assert_eq!(app.flows.changes.search.query, "AUTHj");
+            let back = named(Key {
+                backspace: true,
+                ..Key::NONE
+            });
+            assert_eq!(
+                key(&mut app, back).as_deref(),
+                Some("docs/auth.md"),
+                "back where it was"
+            );
+            let up = named(Key {
+                up_arrow: true,
+                ..Key::NONE
+            });
+            assert_eq!(key(&mut app, up).as_deref(), Some("src/auth.rs"));
+            let enter = named(Key {
+                return_: true,
+                ..Key::NONE
+            });
+            key(&mut app, enter);
+            assert!(!app.flows.changes.search.typing);
+            // Kept: j/k/G step through the matches only.
+            assert_eq!(key(&mut app, press("G")).as_deref(), Some("src/session.rs"));
+            assert_eq!(key(&mut app, press("k")).as_deref(), Some("docs/auth.md"));
+            // a and A would touch the hidden files too: they wait for the search to be cleared.
+            key(&mut app, press("a"));
+            assert!(requests.borrow().is_empty());
+            assert!(
+                app.messages
+                    .status_message
+                    .as_deref()
+                    .is_some_and(|status| status.starts_with("a stages every file, not just the matches"))
+            );
+            // The list shows the matches under their groups, with a line for the search.
+            let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+            app.flows.changes.render(&p, &mut buf, Rect::new(0, 0, 60, 12));
+            let screen: Vec<String> = (0..12)
+                .map(|y| {
+                    (0..60)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            assert!(screen[1].starts_with("search: AUTH · 3 of 5 files"), "{screen:#?}");
+            assert!(
+                !screen.iter().any(|row| row.contains("README") || row.contains("login")),
+                "{screen:#?}"
+            );
+            // Esc clears the search (the selection stays), then goes back.
+            let escape = named(Key {
+                escape: true,
+                ..Key::NONE
+            });
+            assert_eq!(key(&mut app, escape.clone()).as_deref(), Some("docs/auth.md"));
+            assert!(!app.flows.changes.search.active());
+            let (_, effects) = call(&mut app, |flow, cx| flow.handle_input(&p, &escape, cx));
+            assert_eq!(debug(&effects), ["Exit"]);
+            // Nothing matches: nothing is selected.
+            app.flows.changes.search.query = "zzz".to_owned();
+            assert_eq!(selected_path(&app.flows.changes, &p), None);
+        });
     }
 
     #[test]

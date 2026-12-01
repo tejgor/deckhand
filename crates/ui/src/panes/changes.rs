@@ -14,6 +14,7 @@ use deckhand_core::display::{
     DISPLAY_CONTROL_PATTERN, DetailPart, SELECTION_MARKER, compact_path, fit_parts, menu_window_start, truncate,
 };
 use deckhand_core::jsstr::{js_len, js_trim};
+use deckhand_core::search::Terms;
 use deckhand_core::workspace::workspace_pane_unavailable;
 use deckhand_protocol::data::{ChangeDiff, ChangeEntry, ChangeGroup, ChangesRecord, SessionRecord};
 
@@ -480,6 +481,60 @@ pub struct ChangesPaneProps<'a> {
     pub selected: Option<usize>,
     pub diff: Option<&'a DiffState>,
     pub diff_scroll: usize,
+    /// Not in the TS: the search (`/`) while browsing, if any.
+    pub search: Option<&'a ChangesSearch>,
+}
+
+/// Not in the TS: the Changes search: the line it shows above the list, and the entries that match (none: no query
+/// yet, so every entry).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangesSearch {
+    pub label: String,
+    pub matches: Option<Vec<usize>>,
+}
+
+/// The entries of `record` matching `terms` (path, or a rename's old path).
+pub fn matching_entries(record: &ChangesRecord, terms: &Terms) -> Vec<usize> {
+    record
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| terms.matches(&[&entry.path, entry.orig_path.as_deref().unwrap_or("")]))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The list's rows under a search: each group with matches, its count the matches, then them; the `+N more` past
+/// the cap are not searched (the search line says so).
+pub fn searched_rows(record: &ChangesRecord, matches: &[usize]) -> Vec<ChangeRow> {
+    let mut rows = Vec::new();
+    for row in change_rows(record) {
+        match row {
+            ChangeRow::Entry { index, .. } if matches.contains(&index) => rows.push(row),
+            ChangeRow::Header { group, .. } => {
+                let count = matches
+                    .iter()
+                    .filter(|index| record.entries.get(**index).is_some_and(|entry| entry.group == group))
+                    .count();
+                if count > 0 {
+                    rows.push(ChangeRow::Header {
+                        group,
+                        count: i64::try_from(count).unwrap_or(i64::MAX),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// The rows the list shows: every one, or under a search, the matches.
+pub fn shown_rows(record: &ChangesRecord, search: Option<&ChangesSearch>) -> Vec<ChangeRow> {
+    match search.and_then(|search| search.matches.as_deref()) {
+        Some(matches) => searched_rows(record, matches),
+        None => change_rows(record),
+    }
 }
 
 /// The part of `area` at (`dx`, `dy`) of the given size, clipped to the area.
@@ -531,6 +586,34 @@ fn header_row(props: &ChangesPaneProps<'_>, width: usize) -> Row {
     space_between(&left, &right, width)
 }
 
+/// The search line: the query, how many files match and, when the list was cut, that the rest is not searched.
+fn search_row(search: &ChangesSearch, rows: &[ChangeRow], changes: &ChangesRecord, width: usize) -> Row {
+    let count = match &search.matches {
+        Some(_) => {
+            let matched = rows.iter().filter(|row| matches!(row, ChangeRow::Entry { .. })).count();
+            let omitted: i64 = change_rows(changes)
+                .iter()
+                .map(|row| match row {
+                    ChangeRow::More { count, .. } => *count,
+                    _ => 0,
+                })
+                .sum();
+            let past = if omitted > 0 {
+                format!(" · {omitted} past the list not searched")
+            } else {
+                String::new()
+            };
+            format!(" · {matched} of {} files{past}", changes.entries.len())
+        }
+        None => String::new(),
+    };
+    let line = vec![
+        Seg::new(search.label.clone(), TextStyle::fg(THEME.active)),
+        Seg::new(count, TextStyle::fg(THEME.muted)),
+    ];
+    truncate_row(&line, width, Wrap::TruncateEnd)
+}
+
 /// TS: changesPane.tsx ChangesPane.
 pub fn render_changes_pane(props: &ChangesPaneProps<'_>, buf: &mut Buffer, area: Rect) {
     let width = usize::from(area.width);
@@ -542,6 +625,7 @@ pub fn render_changes_pane(props: &ChangesPaneProps<'_>, buf: &mut Buffer, area:
         selected,
         diff,
         diff_scroll,
+        search,
     } = *props;
     draw_rows(buf, area, &[header_row(props, width)]);
     let below = sub_area(area, 0, 1, width, height.saturating_sub(1));
@@ -556,10 +640,26 @@ pub fn render_changes_pane(props: &ChangesPaneProps<'_>, buf: &mut Buffer, area:
         draw_rows(buf, below, &changes_list(&rows, None, width, body, false));
         return;
     }
-    let layout = changes_layout(width, height, rows.len());
+    let rows = shown_rows(changes, search);
+    // A search takes the list's first row for its line.
+    let search_rows = usize::from(search.is_some());
+    let layout = changes_layout(width, height, rows.len() + search_rows);
     let entry = selected.and_then(|index| changes.entries.get(index));
     let diff_rows = diff_view(entry, diff, diff_scroll, layout.diff_width, layout.diff_rows + 1);
-    let list = changes_list(&rows, selected, layout.list_width, layout.list_rows, true);
+    let mut list = Vec::new();
+    if let Some(search) = search {
+        list.push(search_row(search, &rows, changes, layout.list_width));
+    }
+    let list_height = layout.list_rows.saturating_sub(search_rows).max(1);
+    if search.is_some() && rows.is_empty() {
+        let none = vec![Seg::new(
+            "  No file matches · esc clears the search",
+            TextStyle::fg(THEME.muted),
+        )];
+        list.push(truncate_row(&none, layout.list_width, Wrap::TruncateEnd));
+    } else {
+        list.extend(changes_list(&rows, selected, layout.list_width, list_height, true));
+    }
     if layout.side {
         draw_rows(buf, sub_area(area, 0, 1, layout.list_width, body), &list);
         let separator = vec![vec![Seg::new(" │ ", TextStyle::fg(THEME.border))]; body];
@@ -694,6 +794,7 @@ mod tests {
             selected: None,
             diff: None,
             diff_scroll: 0,
+            search: None,
         };
         let rows = draw(&props(&only_committed), 60, 5);
         assert_eq!(words(&rows[0]), "/work/wt · main ● clean · 2 committed");
@@ -770,6 +871,7 @@ mod tests {
             selected: None,
             diff: Some(&diff),
             diff_scroll: 0,
+            search: None,
         };
         let browse = draw(&props, 40, 8);
         assert_eq!(browse[0], "/work/wt · main     1 staged · 1 changed");
@@ -808,6 +910,7 @@ mod tests {
             selected: Some(0),
             diff: None,
             diff_scroll: 0,
+            search: None,
         };
         let layout = changes_layout(40, 12, 2);
         assert_eq!(layout.list_rows, 3);
@@ -855,6 +958,7 @@ mod tests {
             selected: None,
             diff: None,
             diff_scroll: 0,
+            search: None,
         };
         let drawn = draw(&props, 50, 3);
         assert_eq!(drawn[1], "Git status failed: boom");

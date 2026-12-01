@@ -23,8 +23,8 @@ use deckhand_core::jsstr::{date, js_len, js_pad_end, js_slice, js_trim, path};
 use deckhand_core::key::{Input, Key};
 use deckhand_core::lines_board::{
     BoardOptions, BoardRow, BoardScope, LineState, MoveChoice, MoveOption, MoveView, NoteLineStyle, NoteOf,
-    NotesViewOptions, Section, StartOn, board_rows, line_state, move_counts, move_options, move_plan, move_rows,
-    notes_view_rows, row_key, scope_root, selectable_row, start_on,
+    NotesViewOptions, Section, StartOn, board_rows, line_matches, line_state, move_counts, move_options, move_plan,
+    move_rows, notes_view_rows, row_key, scope_root, selectable_row, start_on,
 };
 use deckhand_core::notes::{MAX_NOTES_CHARS, parse_checklist_line};
 use deckhand_core::sidebar_model::attention_reason_lines;
@@ -39,6 +39,7 @@ use deckhand_protocol::data::{
 use crate::app::state::App;
 use crate::flow::{Flow, FlowCx, FlowEffect};
 use crate::keymap::{Binding, HelpRef, KeySpec, Keymap, NamedKey};
+use crate::list_search::{ListSearch, SearchKey};
 use crate::press_again::PressAgain;
 use crate::primitives::{
     Border, Column, Row, Seg, TextStyle, Wrap, bordered, fit_row, space_between, truncate_row, with_base,
@@ -620,6 +621,8 @@ pub struct TasksFlow {
     pub collapsed_steps: Vec<String>,
     /// Not in the TS: the finished trees whose lines are shown (c on one; folded to their top line until then).
     pub expanded_done: Vec<String>,
+    /// Not in the TS: the search (/), of the list or of the Notes view (tab keeps it).
+    pub search: ListSearch,
 }
 
 impl Default for TasksFlow {
@@ -640,6 +643,7 @@ impl Default for TasksFlow {
             list_rows: 10,
             collapsed_steps: Vec::new(),
             expanded_done: Vec::new(),
+            search: ListSearch::default(),
         }
     }
 }
@@ -670,6 +674,7 @@ pub static KEYMAP: Keymap = &[
     board_key(&[KeySpec::Char("J"), KeySpec::Char("K")], "reorder"),
     board_key(&[KeySpec::Char(" ")], "tick or reopen"),
     board_key(&[KeySpec::Char("c")], "hide or show its lines"),
+    board_key(&[KeySpec::Char("/")], "search the lines (or the notes)"),
     board_key(
         &[KeySpec::Named(NamedKey::Return)],
         "edit it (tab: its note) / open the note",
@@ -749,6 +754,7 @@ impl TasksFlow {
         self.editor = None;
         self.picker = None;
         self.pending_delete.clear();
+        self.search.clear();
         self.scope = scope.map(str::to_owned);
         self.scoped = false;
         if let Some(root) = scope.and_then(|scope| scope_root(props.list, scope, props.sessions)) {
@@ -774,6 +780,14 @@ impl TasksFlow {
     /// The board's rows as shown now (the Notes view or the list).
     pub fn rows(&self, props: &TasksFlowProps<'_>) -> Vec<BoardRow> {
         let scope = self.board_scope(props);
+        let terms = self.search.terms();
+        // Under a kept search, the line you are on stays listed until you move off it (one just added or renamed).
+        let keep = self
+            .selected
+            .key
+            .as_deref()
+            .and_then(|key| key.strip_prefix("line:"))
+            .filter(|_| !self.search.typing);
         match self.view {
             TasksView::Notes => notes_view_rows(
                 props.list,
@@ -783,6 +797,7 @@ impl TasksFlow {
                     with_text: self.with_text,
                     scope,
                     session: if self.scoped { self.scope.as_deref() } else { None },
+                    terms: &terms,
                 },
             ),
             TasksView::Tasks => board_rows(
@@ -794,6 +809,8 @@ impl TasksFlow {
                     folded: &self.collapsed_steps,
                     expanded: &self.expanded_done,
                     notes: props.notes,
+                    terms: &terms,
+                    keep,
                 },
             ),
         }
@@ -1299,6 +1316,38 @@ impl TasksFlow {
             note_before: String::new(),
             revision: String::new(),
         });
+    }
+
+    /// Keys while typing the search: ↑/↓ move among the matches; a new query selects the first match unless the
+    /// selected row still is one.
+    fn search_input(&mut self, input: &Input, props: &TasksFlowProps<'_>) {
+        let rows = self.rows(props);
+        let current = self.current(&rows);
+        match self.search.type_key(input) {
+            SearchKey::Up => self.move_by(&rows, current, -1),
+            SearchKey::Down => self.move_by(&rows, current, 1),
+            SearchKey::Changed | SearchKey::Kept => self.select_a_match(props),
+            SearchKey::Ignored => {}
+        }
+    }
+
+    /// After the query changed: the selected row if it is still listed, else the first match.
+    fn select_a_match(&mut self, props: &TasksFlowProps<'_>) {
+        let rows = self.rows(props);
+        let listed = self
+            .selected
+            .key
+            .as_deref()
+            .is_some_and(|key| rows.iter().any(|row| row_key(row).as_deref() == Some(key)));
+        let selectable = selectable_indexes(&rows);
+        if listed {
+            return;
+        }
+        match selectable.first().copied() {
+            Some(first) => self.select(&rows, &selectable, first),
+            // Nothing matches: no line is kept listed once the search is kept.
+            None => self.selected = RowSelection::default(),
+        }
     }
 
     /// The w menu's rows for `state`.
@@ -1807,13 +1856,28 @@ impl Flow<App> for TasksFlow {
             self.picker_input(input, picker, props, cx);
             return;
         }
+        // Any key cancels a pending x (a search's keys too), so x, /, Esc, x does not remove the line.
+        let deleting = self.pending_delete.take();
+        if self.search.typing {
+            self.search_input(input, props);
+            return;
+        }
         let key = &input.key;
         let text = input.input.as_str();
+        // /: search the list (or the Notes view); Esc clears a kept search before it goes back.
+        if text == "/" {
+            self.search.start();
+            self.select_a_match(props);
+            return;
+        }
+        if key.escape && self.search.active() {
+            self.search.clear();
+            return;
+        }
         let rows = self.rows(props);
         let selectable = selectable_indexes(&rows);
         let current = self.current(&rows);
         let current_row = current.and_then(|index| rows.get(index));
-        let deleting = self.pending_delete.take();
         if key.up_arrow || text == "k" {
             self.move_by(&rows, current, -1);
             return;
@@ -1907,6 +1971,12 @@ impl Flow<App> for TasksFlow {
             return;
         };
         // c: its lines hidden or shown (on a line without any, its parent's, which takes the selection).
+        if text == "c" && self.search.active() {
+            cx.set_status(Some(
+                "A search shows every matching line; esc clears it, then c hides lines".to_owned(),
+            ));
+            return;
+        }
         if text == "c" {
             let target = if props.list.count(&line.id).total > 0 {
                 Some(line.id.clone())
@@ -2120,7 +2190,32 @@ impl Flow<App> for TasksFlow {
             &[Seg::new(right.clone(), TextStyle::fg(THEME.muted))],
             inner,
         ));
-        if props.doc.is_some_and(|doc| doc.too_large == Some(true)) {
+        if self.search.active() {
+            // The matches, not the lines shown above them for context.
+            let terms = self.search.terms();
+            let matched = rows
+                .iter()
+                .filter(|row| match row {
+                    BoardRow::Line { line, .. } => line_matches(line, props.notes, &terms),
+                    BoardRow::NoteHead { .. } => true,
+                    _ => false,
+                })
+                .count();
+            let what = if self.view == TasksView::Notes { "note" } else { "line" };
+            let count = if self.search.query.is_empty() {
+                String::new()
+            } else {
+                format!(" · {matched} {what}{}", if matched == 1 { "" } else { "s" })
+            };
+            column.push(line(
+                vec![
+                    Seg::new(self.search.label(), TextStyle::fg(THEME.active)),
+                    Seg::new(count, TextStyle::fg(THEME.muted)),
+                ],
+                TextStyle::default(),
+                inner,
+            ));
+        } else if props.doc.is_some_and(|doc| doc.too_large == Some(true)) {
             column.push(line(
                 vec![Seg::plain(
                     "The list is too large to change here; E on an empty row opens it in your editor",
@@ -2206,9 +2301,24 @@ impl Flow<App> for TasksFlow {
             };
             return fit_hint(&parts, width, HINT_SEPARATOR);
         }
+        if self.search.typing {
+            let parts: Vec<HintPart> = vec![
+                "type to search".into(),
+                "enter done".into(),
+                "↑↓ move".into(),
+                "esc clear".into(),
+            ];
+            return fit_hint(&parts, width, HINT_SEPARATOR);
+        }
         let rows = self.rows(props);
         let current_row = self.current(&rows).and_then(|index| rows.get(index));
         let has_scope = self.scope.as_deref().is_some_and(|scope| !scope.is_empty());
+        let searched = !self.search.query.is_empty();
+        let search = hint(
+            if searched { "/ edit search" } else { "/ search" },
+            Some("/ search"),
+            Some(1),
+        );
         let view_hint = |all: &str| {
             hint(
                 if self.scoped { all } else { "v this session's line" },
@@ -2237,11 +2347,19 @@ impl Flow<App> for TasksFlow {
             if has_scope {
                 parts.push(view_hint("v all notes"));
             }
+            parts.push(search);
             parts.push("tab list".into());
+            if searched {
+                parts.push("esc clear search".into());
+            }
             return fit_hint(&parts, width, HINT_SEPARATOR);
         }
         let edit_list = hint("E open in editor", Some("E editor"), Some(1));
-        let back = hint("esc back", None, Some(2));
+        let back = if searched {
+            hint("esc clear search", Some("esc clear"), None)
+        } else {
+            hint("esc back", None, Some(2))
+        };
         let Some(BoardRow::Line {
             line,
             section,
@@ -2254,7 +2372,7 @@ impl Flow<App> for TasksFlow {
             if has_scope {
                 parts.push(view_hint("v all lines"));
             }
-            parts.extend([edit_list, back]);
+            parts.extend([search, edit_list, back]);
             return fit_hint(&parts, width, HINT_SEPARATOR);
         };
         let mut parts = vec![if *section == Section::Open {
@@ -2290,6 +2408,7 @@ impl Flow<App> for TasksFlow {
             parts.push(view_hint("v all lines"));
         }
         parts.push(hint("x remove", None, Some(2)));
+        parts.push(search);
         parts.push(hint("tab notes", None, Some(1)));
         parts.push(hint("E note in editor", Some("E editor"), Some(1)));
         parts.push(back);
@@ -2828,6 +2947,129 @@ pub(crate) mod tests {
             n_on(&mut flow, "sch"),
             [r#"SetStatus(Some("That line is done; space reopens it"))"#]
         );
+    }
+
+    #[test]
+    fn slash_searches_the_lines_and_the_notes_and_esc_clears_it() {
+        let board = Board::walkthrough();
+        let refs: Vec<&SessionRecord> = board.sessions.iter().collect();
+        let props = props(&board, &refs);
+        let mut flow = TasksFlow {
+            selected: RowSelection::line("rate"),
+            collapsed_steps: vec!["tok".to_owned()],
+            ..TasksFlow::default()
+        };
+        let mut cx = cx();
+        let titles = |flow: &TasksFlow| -> Vec<String> {
+            flow.rows(&props)
+                .iter()
+                .filter_map(|row| match row {
+                    BoardRow::Line { line, .. } => Some(line.title.clone()),
+                    BoardRow::NoteHead { label, .. } => Some(format!("> {label}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        let selected = |flow: &TasksFlow| flow.selected.key.clone();
+        typed(&mut flow, &props, &mut cx, "/");
+        assert!(flow.search.typing);
+        // Letters are text: no j/k, no x; the folded Token storage opens to show a match; the first match is selected.
+        typed(&mut flow, &props, &mut cx, "refresh");
+        assert_eq!(titles(&flow), ["Rework auth", "Token storage", "refresh tokens"]);
+        assert_eq!(selected(&flow).as_deref(), Some("line:idea"));
+        press(&mut flow, &props, &mut cx, key(|key| key.down_arrow = true));
+        press(&mut flow, &props, &mut cx, key(|key| key.down_arrow = true));
+        assert_eq!(selected(&flow).as_deref(), Some("line:ref"));
+        assert!(buffer_rows(&render(&mut flow, &props))[2].contains("search: refresh▏ · 1 line"));
+        assert!(flow.hint(&props, 80).starts_with("type to search"));
+        // Enter keeps it; the board's keys work on the matches, and Esc clears it before going back.
+        press(&mut flow, &props, &mut cx, key(|key| key.return_ = true));
+        assert!(!flow.search.typing);
+        typed(&mut flow, &props, &mut cx, "k");
+        assert_eq!(selected(&flow).as_deref(), Some("line:tok"));
+        assert!(flow.hint(&props, 200).contains("esc clear search"));
+        typed(&mut flow, &props, &mut cx, "c");
+        assert!(flow.collapsed_steps == ["tok"], "c does not fold under a search");
+        // tab keeps the search for the Notes view.
+        press(&mut flow, &props, &mut cx, key(|key| key.tab = true));
+        assert_eq!(flow.view, TasksView::Notes);
+        assert!(
+            titles(&flow).iter().all(|title| title.contains("efresh")),
+            "{:?}",
+            titles(&flow)
+        );
+        press(&mut flow, &props, &mut cx, key(|key| key.escape = true));
+        assert_eq!(
+            (flow.search.clone(), flow.view),
+            (ListSearch::default(), TasksView::Notes)
+        );
+        // Opening the board again starts without one.
+        flow.search.query = "zz".to_owned();
+        flow.open(None, &props);
+        assert!(!flow.search.active());
+    }
+
+    #[test]
+    fn a_search_cancels_a_pending_x_and_a_search_matching_nothing_keeps_no_line() {
+        let board = Board::walkthrough();
+        let refs: Vec<&SessionRecord> = board.sessions.iter().collect();
+        let props = props(&board, &refs);
+        let mut flow = TasksFlow {
+            selected: RowSelection::line("rate"),
+            ..TasksFlow::default()
+        };
+        let mut cx = cx();
+        // x, then / and Esc: the second x only arms it again.
+        typed(&mut flow, &props, &mut cx, "x");
+        assert_eq!(flow.pending_delete.armed().map(String::as_str), Some("rate"));
+        typed(&mut flow, &props, &mut cx, "/");
+        assert_eq!(flow.pending_delete.armed(), None);
+        press(&mut flow, &props, &mut cx, key(|key| key.escape = true));
+        // x, then Esc clearing a kept search: the same.
+        typed(&mut flow, &props, &mut cx, "x");
+        flow.search.query = "export".to_owned();
+        press(&mut flow, &props, &mut cx, key(|key| key.escape = true));
+        assert_eq!((flow.pending_delete.armed(), flow.search.active()), (None, false));
+        // A query that matches nothing, kept: no line is listed for the old selection.
+        typed(&mut flow, &props, &mut cx, "/");
+        typed(&mut flow, &props, &mut cx, "zzz");
+        press(&mut flow, &props, &mut cx, key(|key| key.return_ = true));
+        assert!(
+            flow.rows(&props)
+                .iter()
+                .all(|row| matches!(row, BoardRow::Empty { adds: false, .. })),
+            "{:?}",
+            flow.rows(&props)
+        );
+    }
+
+    #[test]
+    fn under_a_search_the_line_you_are_on_stays_until_you_move_off_it() {
+        let board = Board::walkthrough();
+        let refs: Vec<&SessionRecord> = board.sessions.iter().collect();
+        let props = props(&board, &refs);
+        let mut flow = TasksFlow {
+            search: ListSearch {
+                query: "login".to_owned(),
+                typing: false,
+            },
+            // A line just added under a match, say: it does not match, but it is the one you are on.
+            selected: RowSelection::line("leg"),
+            ..TasksFlow::default()
+        };
+        let mut cx = cx();
+        let titles = |flow: &TasksFlow| -> Vec<String> {
+            flow.rows(&props)
+                .iter()
+                .filter_map(|row| match row {
+                    BoardRow::Line { line, .. } => Some(line.title.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(titles(&flow), ["Rework auth", "Login UI", "Remove legacy endpoint"]);
+        typed(&mut flow, &props, &mut cx, "k");
+        assert_eq!(titles(&flow), ["Rework auth", "Login UI"]);
     }
 
     #[test]

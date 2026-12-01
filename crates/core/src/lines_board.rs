@@ -5,6 +5,7 @@
 //!
 //! The backlog is not a section of its own: it is the top-level lines nobody is on, in their place on the list.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -12,6 +13,7 @@ use regex::Regex;
 use crate::display::{Color, THEME, display_session_title, status_color, status_glyph};
 use crate::jsstr::{js_split_whitespace, js_to_lower, js_trim, js_trim_end};
 use crate::notes::parse_checklist_line;
+use crate::search::Terms;
 use crate::session_order::{SessionLike, sort_sessions_for_sidebar};
 use crate::sidebar_model::status_words;
 use crate::task_list::{Line, LineCount, MovePlan, MoveTarget, TaskList, plan_move};
@@ -270,6 +272,118 @@ pub struct BoardOptions<'a> {
     pub expanded: &'a [String],
     /// For the brief marker.
     pub notes: &'a NoteMap,
+    /// Not in the TS: the search (`/`): only the lines whose title, note or brief match, each under the lines above
+    /// it, whatever is folded or finished.
+    pub terms: &'a Terms,
+    /// Under a search, the selected line, listed as if it matched: the row you are on (a line you just added or
+    /// renamed) stays until you move off it.
+    pub keep: Option<&'a str>,
+}
+
+/// Whether `line` matches `terms`: its title, its note or its brief.
+pub fn line_matches(line: &Line, notes: &NoteMap, terms: &Terms) -> bool {
+    let note = notes.line_note(&line.id).map_or("", |note| note.text.as_str());
+    let brief = notes.brief(&line.id).map_or("", |note| note.text.as_str());
+    terms.matches(&[&line.title, note, brief])
+}
+
+/// Under a search: the matching lines and the lines above them.
+fn searched_lines<'a>(list: &'a TaskList, options: &BoardOptions<'_>) -> HashSet<&'a str> {
+    let mut shown = HashSet::new();
+    for line in list.lines() {
+        if options.keep != Some(line.id.as_str()) && !line_matches(line, options.notes, options.terms) {
+            continue;
+        }
+        let mut at = Some(line);
+        while let Some(current) = at {
+            if !shown.insert(current.id.as_str()) {
+                break;
+            }
+            at = list.parent(&current.id);
+        }
+    }
+    shown
+}
+
+/// The rows of `root`'s tree that are in `shown`, unfolded, depths from `root`.
+fn push_shown(
+    rows: &mut Vec<BoardRow>,
+    list: &TaskList,
+    root: &Line,
+    section: Section,
+    shown: &HashSet<&str>,
+    options: &BoardOptions<'_>,
+) {
+    for line in list.subtree(&root.id) {
+        if !shown.contains(line.id.as_str()) {
+            continue;
+        }
+        let count = list.count(&line.id);
+        rows.push(BoardRow::Line {
+            line: Box::new(line.clone()),
+            section,
+            depth: line.depth.saturating_sub(root.depth),
+            count: (count.total > 0).then_some(count),
+            folded: false,
+            brief: options.notes.brief(&line.id).is_some(),
+        });
+    }
+}
+
+/// The board under a search: the open trees with a match, then the finished ones (latest first, the older ones
+/// too); under `v`, the one tree.
+fn searched_board_rows(list: &TaskList, options: &BoardOptions<'_>) -> Vec<BoardRow> {
+    let shown = searched_lines(list, options);
+    let mut rows = Vec::new();
+    let nothing = || BoardRow::Empty {
+        text: "No line matches the search · esc clears it".to_owned(),
+        adds: false,
+    };
+    if let BoardScope::Under(root) = options.scope {
+        if let Some(root) = list.get(root) {
+            let section = if tree_done(list, root) {
+                Section::Done
+            } else {
+                Section::Open
+            };
+            push_shown(&mut rows, list, root, section, &shown, options);
+        }
+        if rows.is_empty() {
+            rows.push(nothing());
+        }
+        return rows;
+    }
+    let (open, done): (Vec<&Line>, Vec<&Line>) = list
+        .top_level()
+        .into_iter()
+        .filter(|line| shown.contains(line.id.as_str()))
+        .partition(|line| !tree_done(list, line));
+    if !open.is_empty() {
+        rows.push(BoardRow::Heading {
+            text: "OPEN".to_owned(),
+            count: Some(open.len()),
+        });
+        for root in &open {
+            push_shown(&mut rows, list, root, Section::Open, &shown, options);
+        }
+    }
+    if !done.is_empty() {
+        let tasks: Vec<_> = done.iter().map(|line| line.task()).collect();
+        let groups = group_tasks(&tasks, options.now_ms);
+        rows.push(BoardRow::Heading {
+            text: "DONE".to_owned(),
+            count: Some(done.len()),
+        });
+        for task in groups.done.iter().chain(&groups.older_done) {
+            if let Some(line) = done.iter().copied().find(|line| line.id == task.id) {
+                push_shown(&mut rows, list, line, Section::Done, &shown, options);
+            }
+        }
+    }
+    if rows.is_empty() {
+        rows.push(nothing());
+    }
+    rows
 }
 
 /// A line is finished when it and every line under it are ticked.
@@ -334,6 +448,7 @@ pub fn board_rows(list: &TaskList, options: &BoardOptions<'_>) -> Vec<BoardRow> 
             });
             return rows;
         }
+        _ if !options.terms.is_empty() => return searched_board_rows(list, options),
         BoardScope::Under(root) => {
             match list.get(root) {
                 Some(root) => {
@@ -580,11 +695,14 @@ pub struct NotesViewOptions<'a> {
     pub scope: BoardScope<'a>,
     /// `v`'s session.
     pub session: Option<&'a str>,
+    /// Not in the TS: the search (`/`): only the notes whose name or text match, each with its lines that hold a
+    /// word of it.
+    pub terms: &'a Terms,
 }
 
-fn push_note(rows: &mut Vec<BoardRow>, note: NoteOf, depth: usize, text: &str) {
+fn push_note(rows: &mut Vec<BoardRow>, note: NoteOf, depth: usize, text: &str, terms: &Terms) {
     for (line, raw) in text.split('\n').enumerate() {
-        if let Some((text, style)) = note_line(raw) {
+        if let Some((text, style)) = note_line(raw).filter(|(text, _)| terms.is_empty() || terms.any_in(text)) {
             rows.push(BoardRow::NoteLine {
                 note: note.clone(),
                 line,
@@ -607,9 +725,10 @@ pub fn notes_view_rows<S: SessionLike>(
 ) -> Vec<BoardRow> {
     let mut rows = Vec::new();
     let has_text = |text: &str| !js_trim(text).is_empty();
+    let terms = options.terms;
     if options.scope == BoardScope::All {
         let text = notes.scratchpad().map_or("", |note| note.text.as_str());
-        if has_text(text) || !options.with_text {
+        if (has_text(text) || !options.with_text) && terms.matches(&["Scratchpad", text]) {
             rows.push(BoardRow::Heading {
                 text: "SCRATCHPAD".to_owned(),
                 count: None,
@@ -622,7 +741,7 @@ pub fn notes_view_rows<S: SessionLike>(
                 brief: false,
                 empty: !has_text(text),
             });
-            push_note(&mut rows, NoteOf::Scratchpad, 0, text);
+            push_note(&mut rows, NoteOf::Scratchpad, 0, text, terms);
         }
     }
     let (lines, base): (Vec<&Line>, usize) = match options.scope {
@@ -635,7 +754,7 @@ pub fn notes_view_rows<S: SessionLike>(
     for line in &lines {
         let text = notes.line_note(&line.id).map_or("", |note| note.text.as_str());
         let brief = notes.brief(&line.id).is_some();
-        if !has_text(text) && (options.with_text || (line.done && !brief)) {
+        if !has_text(text) && (options.with_text || (line.done && !brief)) || !terms.matches(&[&line.title, text]) {
             continue;
         }
         written += usize::from(has_text(text));
@@ -648,7 +767,7 @@ pub fn notes_view_rows<S: SessionLike>(
             brief,
             empty: !has_text(text),
         });
-        push_note(&mut line_rows, NoteOf::Line(line.id.clone()), depth, text);
+        push_note(&mut line_rows, NoteOf::Line(line.id.clone()), depth, text, terms);
     }
     if !line_rows.is_empty() {
         rows.push(BoardRow::Heading {
@@ -668,10 +787,10 @@ pub fn notes_view_rows<S: SessionLike>(
             BoardScope::All => has_text(text) && !archived(session),
             _ => own && !options.with_text || has_text(text) && (own || on_tree(session)),
         };
-        if !shown {
+        let name = display_session_title(session, sessions);
+        if !shown || !terms.matches(&[&name, text]) {
             continue;
         }
-        let name = display_session_title(session, sessions);
         session_rows.push(BoardRow::NoteHead {
             note: NoteOf::Session(session.id.clone()),
             label: if name.is_empty() { "session".to_owned() } else { name },
@@ -680,7 +799,7 @@ pub fn notes_view_rows<S: SessionLike>(
             brief: false,
             empty: !has_text(text),
         });
-        push_note(&mut session_rows, NoteOf::Session(session.id.clone()), 0, text);
+        push_note(&mut session_rows, NoteOf::Session(session.id.clone()), 0, text, terms);
     }
     if !session_rows.is_empty() {
         rows.push(BoardRow::Heading {
@@ -691,7 +810,9 @@ pub fn notes_view_rows<S: SessionLike>(
     }
     if rows.is_empty() {
         rows.push(BoardRow::Empty {
-            text: if options.with_text {
+            text: if !terms.is_empty() {
+                "No note matches the search · esc clears it"
+            } else if options.with_text {
                 "No notes with text here · f shows every note"
             } else {
                 "No notes here yet"
@@ -821,7 +942,127 @@ mod tests {
             folded,
             expanded: &[],
             notes,
+            terms: Terms::none(),
+            keep: None,
         }
+    }
+
+    #[test]
+    fn a_search_lists_matching_lines_under_their_ancestors_through_folds_and_finished_trees() {
+        let list = TaskList::parse(LIST);
+        let notes = notes(vec![
+            note(WorkNoteKind::Line, "ui", "Uses the new token endpoint"),
+            note(WorkNoteKind::Brief, "rate", "Throttle the CSV export"),
+        ]);
+        let folded = vec!["tok".to_owned(), "idea".to_owned()];
+        let search = |query: &str, keep: Option<&str>, scope| {
+            let terms = Terms::new(query);
+            describe(&board_rows(
+                &list,
+                &BoardOptions {
+                    terms: &terms,
+                    keep,
+                    ..options(&notes, &folded, scope)
+                },
+            ))
+        };
+        // Titles and notes match (every word, any case); folded lines open, the lines above a match stay for context.
+        assert_eq!(
+            search("TOKEN", None, BoardScope::All),
+            [
+                "# OPEN 1",
+                "[ ] Rework auth 0/3",
+                "  [ ] Token storage 1/3",
+                "    [ ] refresh tokens",
+                "  [ ] Login UI",
+            ]
+        );
+        assert_eq!(
+            search("csv throttle", None, BoardScope::All),
+            ["# OPEN 1", "[ ] Rate-limit export ✎"]
+        );
+        // Finished trees, the older ones too, without the folded row.
+        assert_eq!(
+            search("thing", None, BoardScope::All),
+            ["# DONE 1", "done [x] Old thing"]
+        );
+        assert_eq!(
+            search("nothing like it", None, BoardScope::All),
+            ["empty No line matches the search · esc clears it false"]
+        );
+        // The selected line stays listed (one just added or renamed), with the lines above it.
+        assert_eq!(
+            search("thing", Some("enc"), BoardScope::All),
+            [
+                "# OPEN 1",
+                "[ ] Rework auth 0/3",
+                "  [ ] Token storage 1/3",
+                "    [ ] encryption",
+                "# DONE 1",
+                "done [x] Old thing",
+            ]
+        );
+        // Under v, within the one tree.
+        assert_eq!(
+            search("refresh", None, BoardScope::Under("tok")),
+            ["[ ] Token storage 1/3", "  [ ] refresh tokens"]
+        );
+        assert_eq!(
+            search("export", None, BoardScope::Under("tok")),
+            ["empty No line matches the search · esc clears it false"]
+        );
+    }
+
+    #[test]
+    fn a_search_of_the_notes_view_lists_matching_notes_with_their_matching_lines() {
+        let list = TaskList::parse(LIST);
+        let mut sessions = sessions();
+        sessions[1].notes = Some("Review crypto.rs\nthen ship\n".into());
+        let map = notes(vec![
+            note(
+                WorkNoteKind::Scratchpad,
+                "k",
+                "# Ideas\n- [ ] cache crypto keys\n\nloose thought\n",
+            ),
+            note(WorkNoteKind::Line, "tok", "- [x] chose AES\nfindings"),
+        ]);
+        let view = |query: &str| {
+            let terms = Terms::new(query);
+            describe(&notes_view_rows(
+                &list,
+                &map,
+                &sessions,
+                &NotesViewOptions {
+                    with_text: false,
+                    scope: BoardScope::All,
+                    session: None,
+                    terms: &terms,
+                },
+            ))
+        };
+        assert_eq!(
+            view("crypto"),
+            [
+                "# SCRATCHPAD",
+                "> Scratchpad",
+                "    ☐ cache crypto keys",
+                "# SESSION NOTES",
+                "> Token storage",
+                "    Review crypto.rs",
+            ]
+        );
+        // A note's name matches too (its lines holding no word of the query are left out).
+        assert_eq!(
+            view("token"),
+            [
+                "# LINE NOTES 1",
+                "  > Token storage",
+                "    > refresh tokens (empty)",
+                "# SESSION NOTES",
+                "> Token storage"
+            ]
+        );
+        assert_eq!(view("zzz"), ["empty No note matches the search · esc clears it false"]);
     }
 
     #[test]
@@ -1085,6 +1326,7 @@ mod tests {
                     with_text,
                     scope,
                     session,
+                    terms: Terms::none(),
                 },
             ))
         };
