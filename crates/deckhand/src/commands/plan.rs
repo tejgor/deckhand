@@ -34,6 +34,8 @@ pub struct NewContext<'a> {
     pub sessions: &'a [SessionRecord],
     /// `--parent`, found among them (the daemon checks the caller may start sessions under it).
     pub parent: Option<&'a SessionRecord>,
+    /// Not in the TS: the repository is a plain folder (no Git), so a new session runs in it: no worktree.
+    pub plain: bool,
 }
 
 fn needs_caller(what: &str) -> DhError {
@@ -83,7 +85,14 @@ pub fn create_input(args: &NewArgs, cx: &NewContext<'_>) -> Result<CreateSession
     // Where it starts from: its parent, or the session a top-level fork copies (as the UI's `create_origin`).
     let origin = parent.or(caller.filter(|_| args.fork));
     let origin_cwd = origin.map_or(repo_root, |origin| origin.cwd.as_str());
-    let default_choice = if fork_stays_in_parent(Some(program), kind) {
+    let default_choice = if cx.plain {
+        // No worktrees in a plain folder: a sub-session works where its parent does, any other in the folder.
+        if cx.parent.or(caller).is_some() {
+            WorktreeChoice::Same
+        } else {
+            WorktreeChoice::None
+        }
+    } else if fork_stays_in_parent(Some(program), kind) {
         WorktreeChoice::Same
     } else {
         WorktreeChoice::New
@@ -305,6 +314,7 @@ mod tests {
             existing_path: None,
             sessions,
             parent: None,
+            plain: false,
         }
     }
 
@@ -313,6 +323,39 @@ mod tests {
             prompt: Some(TextSource::Given(text.to_owned())),
             ..NewArgs::default()
         }
+    }
+
+    #[test]
+    fn in_a_plain_folder_sessions_run_in_the_folder_without_a_worktree() {
+        let caller = session("lead", json!({"repoRoot": "/notes", "cwd": "/notes"}));
+        let sessions = [caller.clone()];
+        fn plain<'a>(caller: Option<&'a SessionRecord>, sessions: &'a [SessionRecord]) -> NewContext<'a> {
+            NewContext {
+                repo_root: "/notes",
+                plain: true,
+                ..cx(caller, sessions)
+            }
+        }
+        let sub = create_input(&prompt("Sort the notes"), &plain(Some(&caller), &sessions)).expect("sub-session");
+        assert_eq!(
+            (sub.worktree_mode, sub.cwd.as_str(), sub.parent_session_id.as_deref()),
+            (Some(WorktreeMode::None), "/notes", Some("lead")),
+            "a sub-session works where its parent does"
+        );
+        let top = create_input(&prompt("Sort the notes"), &plain(None, &sessions)).expect("top-level");
+        assert_eq!(
+            (top.worktree_mode, top.cwd.as_str()),
+            (Some(WorktreeMode::None), "/notes")
+        );
+        // Asked for a worktree, it is sent as asked: the daemon refuses it (no Git here).
+        let asked = NewArgs {
+            worktree: Some(WorktreeChoice::New),
+            ..prompt("Sort the notes")
+        };
+        assert_eq!(
+            create_input(&asked, &plain(None, &sessions)).unwrap().worktree_mode,
+            Some(WorktreeMode::New)
+        );
     }
 
     #[test]

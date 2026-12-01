@@ -18,7 +18,7 @@ use deckhand_protocol::data::{ConfigTargetKind, ConfigTargets, ProjectConfigDocu
 
 use crate::async_util::KeyedQueue;
 use crate::config::{PreviousDocument, ReadBounded, read_bounded_utf8, saved_project_trust};
-use crate::git::{RepoContext, resolve_repo_context};
+use crate::git::{RepoContext, plain_folder_context, resolve_repo_context};
 use crate::paths;
 use crate::storage::{load_app_config, update_app_config};
 
@@ -40,7 +40,11 @@ pub async fn read_config_targets(cwd: &str) -> ConfigTargets {
 /// TS: projectConfigDocument.ts repositoryContext (`Bare repositories have no main checkout, so no repository
 /// deckhand.json; use global defaults`). The returned context always has `main_root`.
 pub async fn repository_context(cwd: &str) -> Result<RepoContext> {
-    let context = resolve_repo_context(cwd).await?;
+    // Not in the TS: a plain folder is its own main checkout.
+    let context = match resolve_repo_context(cwd).await {
+        Ok(context) => context,
+        Err(error) => plain_folder_context(cwd).await.ok_or(error)?,
+    };
     if context.main_root.is_none() {
         return Err(DhError::msg(
             "Bare repositories have no main checkout, so no repository deckhand.json; use global defaults",

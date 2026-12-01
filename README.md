@@ -55,7 +55,7 @@ Release archives, `cargo install`, optional tools, updating and uninstalling are
 
 ## Quick start
 
-1. Run `deckhand` inside a git repository. The first run starts the background daemon.
+1. Run `deckhand` inside a git repository (or, for scratch work, any folder: see [Plain folders](docs/features.md#plain-folders)). The first run starts the background daemon.
 2. Press `n` for a new session. Pick an agent with `↑`/`↓`, then type a name: it becomes the session's title and the new worktree's folder and branch. Press `tab` until the form says **new worktree**, then `enter`.
 3. Press `o` to attach to the agent and give it a task, as you would in the agent itself. Press `ctrl+]` to detach; the agent keeps working.
 4. Watch it on the Preview tab. When the agent needs you, such as a question or a permission prompt, the sidebar shows `?`: press `→` to answer it right there (or `o` to open it full screen), then `ctrl+]` to go back. Claude Code reports this out of the box, Codex and Antigravity after a [one-time setup](#configuration); with Pi, only for the prompts its extensions open, so keep an eye on its preview.

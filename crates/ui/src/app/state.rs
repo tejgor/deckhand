@@ -254,6 +254,9 @@ impl std::fmt::Debug for AppCallbacks {
 pub struct AppProps {
     pub repo_root: String,
     pub cwd: String,
+    /// Not in the TS: `repo_root` is a plain folder, in no Git repository: no worktrees, branches, merges, Git tab or
+    /// plans; sessions run in the folder itself.
+    pub plain_folder: bool,
     pub initial_selected_id: Option<String>,
     pub initial_active_tab: Option<RightPaneTab>,
     pub initial_session_tabs: Option<IndexMap<String, RightPaneTab>>,
@@ -771,6 +774,7 @@ impl App {
             Some(id) => session_tabs.get(id).copied().unwrap_or(RightPaneTab::Preview),
             None => props.initial_active_tab.unwrap_or(RightPaneTab::Preview),
         };
+        let active_tab = crate::app::usable_tab(props.plain_folder, active_tab);
         App {
             connection: Connection {
                 dispatch,

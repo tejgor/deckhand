@@ -13,6 +13,10 @@ These docs use two names for places in a repository:
 
 The sidebar lists the sessions started from the launch checkout, plus any session working inside it (except in another repository whose checkout sits inside this one, such as a project folder inside a folder that is itself a Git repository: those are listed in their own checkout), and the sub-sessions of those wherever they work (one started in a new worktree stays under its parent). Run `deckhand` in the main checkout to see your usual list. Run it inside one of your worktrees and you get a separate list for that worktree. One daemon serves every Deckhand you have open, in several terminals or several checkouts, so a session shows the same state in each of them. The task list (`b`) is the exception: it shows every checkout of the repository.
 
+### Plain folders
+
+Deckhand also opens in a folder that is in no Git repository, for scratch work. The folder you open is the launch checkout: its list holds the sessions started in it or working inside it (a Git repository inside it keeps its own), and new sessions and sub-sessions run in the folder itself, so several agents there share its files. Everything that needs Git is left out: there are no worktrees to choose in the new-session form, no Git tab, no merge (`m`), worktree manager (`W`), Git and pull request overview (`i`), orchestrators (`O`) or plans; those keys say why on the status line. The task list, notes, messages, Dev, shells and actions work as in a repository, and the folder has its own `deckhand.json` and trust in Settings (`C`). `deckhand new` from a session there starts its sub-session in the folder too; `--worktree new` and `deckhand do` are refused. Deckhand does not open in your home folder or in `/`, where everything below would be one list.
+
 ## Configuration
 
 Deckhand reads its configuration from `~/.deckhand/config.json`. `DECKHAND_HOME` selects a separate state directory; [the isolated dev build](dev-build.md) manages one for preview testing.

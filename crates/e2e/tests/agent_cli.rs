@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use deckhand_e2e::daemon::{install_agents, launch, p, ready, running, state, wf};
+use deckhand_e2e::daemon::{install_agents, launch, must, p, ready, running, state, wf};
 use deckhand_e2e::fake_agent;
 use deckhand_e2e::harness::{Sandbox, repo, stop};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// `deckhand <args>` in `cwd`, with only the fakes and system tools on PATH and `env` added.
 fn cli(sandbox: &Sandbox, bin: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -579,6 +579,119 @@ fn the_mcp_server_answers_over_stdio_and_its_tool_acts_for_the_session() {
         written,
         ["Check the \"MCP\" path\n\nLine one\n\nLine \"two\"\n"],
         "{written:?}"
+    );
+
+    stop(&mut daemon);
+}
+
+#[test]
+fn in_a_plain_folder_sessions_run_in_the_folder_and_worktrees_and_plans_are_refused() {
+    // A folder in no Git repository: sessions, sub-sessions, the list and its tasks work there, without worktrees.
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let folder: PathBuf = fs::canonicalize(scratch.path()).expect("realpath").join("scratch");
+    fs::create_dir(&folder).expect("folder");
+    let sandbox = Sandbox::new("agent-cli-plain");
+    let bin = install_agents(&sandbox, fake_agent!());
+    let mut daemon = launch(&sandbox, &folder, &bin);
+    ready(&sandbox.socket());
+    let by_hand = |args: &[&str]| cli(&sandbox, &bin, &folder, args, &[]);
+
+    let lead = json_of(&by_hand(&["new", "--title", "Lead", "--json"]));
+    let lead_id = lead["id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(lead["repoRoot"], p(&folder), "{lead}");
+    assert_eq!(lead["requestedWorktreeMode"], "none", "{lead}");
+    let lead = running(&sandbox.socket(), &lead_id);
+    assert_eq!(lead["cwd"], p(&folder), "{lead}");
+
+    // An agent's sub-session works where its parent does.
+    let identity = trace(&sandbox, &lead_id);
+    let env = [
+        ("DECKHAND_SESSION_ID", lead_id.as_str()),
+        ("DECKHAND_LAUNCH_ID", identity["launchId"].as_str().unwrap_or_default()),
+        ("DECKHAND_HOOK_TOKEN", identity["token"].as_str().unwrap_or_default()),
+    ];
+    let child = json_of(&cli(
+        &sandbox,
+        &bin,
+        &folder,
+        &["new", "--prompt", "Sort the notes", "--json"],
+        &env,
+    ));
+    let child_id = child["id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(child["parentSessionId"], lead_id.as_str(), "{child}");
+    assert_eq!(running(&sandbox.socket(), &child_id)["cwd"], p(&folder));
+
+    let listed = json_of(&by_hand(&["ls", "--all", "--json"]));
+    let ids: Vec<&str> = listed
+        .as_array()
+        .map(|sessions| sessions.iter().filter_map(|session| session["id"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(ids, [lead_id.as_str(), child_id.as_str()], "{listed}");
+    let added = json_of(&by_hand(&["task", "add", "Tidy", "up", "--json"]));
+    assert_eq!(added["title"], "Tidy up");
+
+    // Stopping one and relaunching one (as after a daemon restart) need no Git either.
+    let ended = cli(&sandbox, &bin, &folder, &["kill", &child_id[..8]], &env);
+    assert!(ended.status.success(), "{}", text(&ended.stderr));
+    wf(
+        || state(&sandbox.socket(), &child_id),
+        |child| child["status"] == "exited",
+    );
+    let started = |session: &Value| session["agentStartedAt"].as_str().unwrap_or_default().to_owned();
+    let before = started(&lead);
+    let outcomes = must(
+        &sandbox.socket(),
+        json!({"type": "restart-sessions", "sessionIds": [lead_id], "cols": 80, "rows": 24}),
+    );
+    assert_eq!(outcomes, json!([{"sessionId": lead_id}]));
+    let relaunched = wf(
+        || state(&sandbox.socket(), &lead_id),
+        |lead| lead["status"] == "running" && started(lead) > before,
+    );
+    assert_eq!(relaunched["cwd"], p(&folder), "{relaunched}");
+
+    // Dev runs in the folder (here the global devCommand).
+    let config_file = sandbox.home().join("config.json");
+    let mut config: Value = fs::read_to_string(&config_file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    config["defaults"]["devCommand"] = json!("echo \"dev-in=$(pwd -P)\"; exec sleep 100000");
+    fs::write(&config_file, config.to_string()).expect("config");
+    let dev = must(
+        &sandbox.socket(),
+        json!({"type": "start-dev", "sessionId": lead_id, "cols": 80, "rows": 24}),
+    );
+    assert_eq!(dev["live"], true, "{dev}");
+    let watch = json!({"type": "watch-dev", "sessionId": lead_id, "cols": 80, "rows": 24});
+    // Its output, and the folder it runs in (the pane wraps the long path).
+    wf(
+        || must(&sandbox.socket(), watch.clone()),
+        |record| {
+            record["cwd"] == p(&folder)
+                && record["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("dev-in="))
+        },
+    );
+
+    let log = fs::read_to_string(sandbox.home().join("daemon.log")).unwrap_or_default();
+    assert!(!log.contains("not a git repository"), "{log}");
+
+    // A worktree asked for, or a plan, needs Git.
+    let refused = by_hand(&["new", "--top-level", "--worktree", "new", "--title", "Isolated"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused.stderr).contains("This folder is not a Git repository, so its sessions run in the folder itself"),
+        "{}",
+        text(&refused.stderr)
+    );
+    let refused = by_hand(&["do", "Plan the notes"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused.stderr).contains("Plans and orchestrators need a Git repository; this folder is not one"),
+        "{}",
+        text(&refused.stderr)
     );
 
     stop(&mut daemon);

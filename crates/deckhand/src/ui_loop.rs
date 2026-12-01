@@ -24,7 +24,7 @@ use deckhand_protocol::records::SessionView;
 use deckhand_protocol::wire::{Request, SetReplyRead};
 use deckhand_sys::async_util::Timer;
 use deckhand_sys::desktop::{is_vim_family, terminal_editor_args};
-use deckhand_sys::git::ensure_git_repo;
+use deckhand_sys::git::{LaunchRoot, find_launch_root};
 use deckhand_sys::notes_vim::{NOTE_TITLE_ENV, write_notes_status_vim_script, write_notes_vim_script};
 use deckhand_sys::storage::load_app_config;
 use deckhand_sys::ui_state::{load_ui_state, save_ui_state};
@@ -138,6 +138,8 @@ fn app_props(
         update_check_path: Some(deckhand_sys::self_update_check::update_check_path()),
         repo_root: repo_root.to_owned(),
         cwd: repo_root.to_owned(),
+        // Set by `run_ui`, which knows whether it is a repository.
+        plain_folder: false,
         initial_selected_id: state.selected_id.clone(),
         initial_active_tab: state.active_tab,
         initial_session_tabs: Some(state.session_tabs.clone()),
@@ -201,6 +203,7 @@ fn app_props(
 /// on stderr). `None`: the app ended without a result (treated as quit).
 pub async fn run_ui(
     repo_root: &str,
+    plain_folder: bool,
     ui_state: &Rc<RefCell<UiState>>,
     round_trip: &RoundTrip,
     dev_process: Option<String>,
@@ -212,6 +215,7 @@ pub async fn run_ui(
         timer: Rc::default(),
     };
     let mut props = app_props(repo_root, ui_state, round_trip, &saver);
+    props.plain_folder = plain_folder;
     props.initial_dev_process = dev_process;
     props.plan_reattach = plan_reattach;
     deckhand_ui::theme::set_mode(configured_theme_mode().await);
@@ -287,10 +291,11 @@ fn install_panic_hook() {
 }
 
 /// TS: cli.ts main's UI branch: loads the UI state of the cwd's repository (`ensure_git_repo`), then runs the UI and
-/// performs each hand-off until it quits.
+/// performs each hand-off until it quits. Not in the TS: outside any repository, the plain folder it is opened in
+/// ([`find_launch_root`]).
 pub async fn run_ui_loop() -> Result<(), DhError> {
     let _terminal = UiTerminal::start(stdin_fd());
-    let repo_root = ensure_git_repo(None).await?;
+    let repo_root = find_launch_root(None).await?.root;
     let ui_state = Rc::new(RefCell::new(load_ui_state(&repo_root).await));
     let round_trip = RoundTrip::default();
     // The Dev process last attached, selected again when the UI comes back.
@@ -299,9 +304,10 @@ pub async fn run_ui_loop() -> Result<(), DhError> {
     let mut plan_reattach: Option<UiExitResult> = None;
     loop {
         // TS: runUi resolves the repository again on every round trip.
-        let repo_root = ensure_git_repo(None).await?;
+        let LaunchRoot { root: repo_root, plain } = find_launch_root(None).await?;
         let result = run_ui(
             &repo_root,
+            plain,
             &ui_state,
             &round_trip,
             dev_process.clone(),

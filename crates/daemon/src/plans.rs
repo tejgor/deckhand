@@ -44,7 +44,7 @@ use deckhand_protocol::events::{PlanPending, PlanSettled, ServerMessage};
 use deckhand_protocol::wire::{Loose, OpenOrchestrator, PlanDecide, PlanPark, PlanRequest};
 use deckhand_sys::async_util::{Coalescer, SharedTask, spawn};
 use deckhand_sys::config::load_project_config;
-use deckhand_sys::git::{current_branch, find_repo_root, is_main_checkout, optional_git};
+use deckhand_sys::git::{current_branch, find_repo_root, is_main_checkout, is_plain_folder, optional_git};
 use deckhand_sys::storage::{self, load_app_config};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,18 @@ fn iso(ms: i64) -> String {
     date::to_iso_string(ms).unwrap_or_default()
 }
 
+/// Not in the TS: plans and orchestrators need a Git repository (their sessions get worktrees and branches).
+const NO_PLANS_IN_A_FOLDER: &str = "Plans and orchestrators need a Git repository; this folder is not one";
+
+/// The repository a plan made in `cwd` is for; a plain folder is refused with [`NO_PLANS_IN_A_FOLDER`].
+async fn plan_repo_root(cwd: &str) -> Result<String> {
+    match find_repo_root(Some(cwd)).await {
+        Ok(root) => Ok(root),
+        Err(_) if is_plain_folder(cwd).await => Err(DhError::msg(NO_PLANS_IN_A_FOLDER)),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Whether a plan for `repo_root` concerns a client subscribed to `subscription` (its checkout, or the same
 /// repository by key). A client in a folder inside the plan's checkout hears it, unless that folder is another
 /// repository ([`nested_repository`]).
@@ -222,13 +234,16 @@ impl Daemon {
             if apply && caller.role != Some(SessionRole::Orchestrator) {
                 return Err(DhError::msg(NOT_ORCHESTRATOR));
             }
+            if is_plain_folder(&caller.repo_root).await {
+                return Err(DhError::msg(NO_PLANS_IN_A_FOLDER));
+            }
             return Ok((caller.repo_root.clone(), Some(caller)));
         }
         let cwd = match &request.cwd {
             Loose::Known(cwd) if !cwd.is_empty() => cwd.clone(),
             _ => return Err(DhError::msg("Invalid repository path")),
         };
-        Ok((find_repo_root(Some(&cwd)).await?, None))
+        Ok((plan_repo_root(&cwd).await?, None))
     }
 
     /// Validates `raw` against the repository at `repo_root`: its sessions (any of them may be a parent), its tasks,
@@ -944,7 +959,7 @@ impl Daemon {
         let Some(idea) = request.prompt.clone().filter(|prompt| !prompt.trim().is_empty()) else {
             return Err(DhError::msg(NO_IDEA));
         };
-        let repo_root = find_repo_root(Some(&cwd)).await?;
+        let repo_root = plan_repo_root(&cwd).await?;
         let title = self.new_orchestrator_title(&repo_root, request.title.as_deref(), &idea);
         let input = CreateSessionInput {
             title,

@@ -34,7 +34,7 @@ use deckhand_protocol::data::{
     MessageRecord, NoteRef, SessionRecord, SessionStatus, Task, TasksDoc, WaitOutcomeKind, WorkNote, WorkNoteKind,
 };
 use deckhand_protocol::wire::AgentCaller;
-use deckhand_sys::git::ensure_git_repo;
+use deckhand_sys::git::{find_launch_root, is_plain_folder};
 
 use crate::cli::print_line;
 use crate::hook::HookEnv;
@@ -205,9 +205,9 @@ impl Cx {
         Ok((sessions, caller))
     }
 
-    /// The repository the command is about: the current directory's.
+    /// The repository the command is about: the current directory's, or (not in the TS) the plain folder it is.
     async fn repo_root(&self) -> Result<String, DhError> {
-        ensure_git_repo(None).await
+        Ok(find_launch_root(None).await?.root)
     }
 
     /// The list of `cwd`'s repository, with its notes (`watch-tasks`).
@@ -267,6 +267,7 @@ impl Cx {
                 existing_path: existing_path.as_deref(),
                 sessions: &sessions,
                 parent: parent.as_ref(),
+                plain: is_plain_folder(&repo_root).await,
             },
         )?;
         // Subscribed first, so the updates that bring its worktree are not missed.

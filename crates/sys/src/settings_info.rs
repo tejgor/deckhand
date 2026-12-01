@@ -27,8 +27,8 @@ use crate::agent_path::hook_command;
 use crate::config::load_project_config;
 use crate::config_document::read_config_targets;
 use crate::git::{
-    BranchWhere, GitOptions, RepoContext, git, optional_git, resolve_default_branch, resolve_repo_context,
-    worktree_template_vars,
+    BranchWhere, GitOptions, RepoContext, git, optional_git, plain_folder_context, resolve_default_branch,
+    resolve_repo_context, worktree_template_vars,
 };
 use crate::paths;
 use crate::proc::{self, ExecOptions};
@@ -346,10 +346,14 @@ pub async fn read_settings_info(cwd: &str) -> Result<SettingsInfo> {
     let mut error: Option<String> = None;
     let context: Option<RepoContext> = match resolve_repo_context(cwd).await {
         Ok(context) => Some(context),
-        Err(caught) => {
-            error = Some(format!("Not a Git repository: {caught}"));
-            None
-        }
+        // Not in the TS: a plain folder's own settings are its deckhand.json, as a repository's are.
+        Err(caught) => match plain_folder_context(cwd).await {
+            Some(context) => Some(context),
+            None => {
+                error = Some(format!("Not a Git repository: {caught}"));
+                None
+            }
+        },
     };
     let mut project: Option<LoadedProject> = None;
     if let Some(context) = &context {
@@ -1254,19 +1258,31 @@ mod tests {
         let home = tempfile::Builder::new().prefix("deckhand-settings-").tempdir().unwrap();
         let _home = Home::set(home.path());
         block_on(async {
-            let (_none, outside) = temp("deckhand-outside-");
+            // A folder in no Git repository is a plain folder: its own deckhand.json, and no worktree names.
+            let (_plain, outside) = temp("deckhand-outside-");
             let info = read_settings_info(&outside).await.unwrap();
+            assert_eq!(info.repository.state, RepositoryState::Absent);
+            assert_eq!(info.repository.path, Some(format!("{outside}/deckhand.json")));
+            assert_eq!(info.repository.error, None);
+            assert!(!info.needs_review && !info.inside_ignored && info.vars.is_none());
+            assert!(
+                info.targets.repository.is_some(),
+                "its column can be edited: {:?}",
+                info.targets.repository_error
+            );
+            // A folder that is not there either way: the global defaults only.
+            let missing = format!("{outside}/missing");
+            let info = read_settings_info(&missing).await.unwrap();
             assert_eq!(info.repository.state, RepositoryState::None);
             assert_eq!(
                 (info.repository.path.as_deref(), info.repo.clone()),
-                (None, path::basename(&outside))
+                (None, path::basename(&missing))
             );
             assert!(
                 info.repository
                     .error
                     .is_some_and(|error| error.starts_with("Not a Git repository: "))
             );
-            assert!(!info.needs_review && !info.inside_ignored && info.vars.is_none());
 
             let (_dir, root) = repo();
             let info = read_settings_info(&root).await.unwrap();

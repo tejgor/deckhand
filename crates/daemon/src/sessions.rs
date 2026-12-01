@@ -38,7 +38,7 @@ use deckhand_sys::async_util::{Timer, spawn};
 use deckhand_sys::git::is_main_checkout;
 use deckhand_sys::git::{
     branch_creation_commit, create_worktree_for_session, current_branch, delete_local_branch, find_git_common_dir,
-    find_repo_root, head_sha, list_worktrees, remove_worktree,
+    find_repo_root, head_sha, is_plain_folder, list_worktrees, plain_folder_root, remove_worktree,
 };
 use deckhand_sys::notes_store::{NoteId, NoteKind};
 use deckhand_sys::session_features::export_handoff;
@@ -60,6 +60,10 @@ use crate::launch::{
 use crate::server::send_message;
 use crate::server::{DEFAULT_PREVIEW_COLS, DEFAULT_PREVIEW_ROWS};
 use crate::worktrees::{STOP_FOR_DELETE, STOP_POLL, is_linked_worktree_root};
+
+/// Not in the TS: what asking for a worktree in a plain folder (in no Git repository) is told.
+pub const NO_WORKTREES_IN_A_FOLDER: &str =
+    "This folder is not a Git repository, so its sessions run in the folder itself: there are no worktrees";
 
 /// Not in the TS: how many sessions `restart-sessions` has booting at once.
 pub const RESTART_AT_ONCE: usize = 3;
@@ -1147,6 +1151,10 @@ impl Daemon {
         {
             return Err(DhError::msg("A base branch applies only to a new worktree"));
         }
+        // Not in the TS: a plain folder (in no Git repository) has no worktrees; refused here, before it is answered.
+        if input.worktree_mode.is_some_and(|mode| mode != WorktreeMode::None) && is_plain_folder(&input.cwd).await {
+            return Err(DhError::msg(NO_WORKTREES_IN_A_FOLDER));
+        }
         let mut handoff_path = None;
         if let Some(source_id) = handoff_from.as_deref() {
             let source = self.require_session(source_id)?;
@@ -1286,7 +1294,14 @@ impl Daemon {
         let path_names = self.session_path_names(&starting_session);
         let path_title = path_names.join(" / ");
         let launch_cwd = input.cwd.clone();
-        let launch_worktree_root = find_repo_root(Some(&launch_cwd)).await?;
+        // Not in the TS: a plain folder (in no Git repository) is its own launch root, and its sessions run in it.
+        let (launch_worktree_root, plain) = match find_repo_root(Some(&launch_cwd)).await {
+            Ok(root) => (root, false),
+            Err(error) => match plain_folder_root(&launch_cwd).await {
+                Some(root) => (root, true),
+                None => return Err(error.into()),
+            },
+        };
         let app_config = load_app_config().await?;
         let config_dir = self.paths.config_dir.to_string_lossy().into_owned();
         let mut session_cwd = launch_cwd.clone();
@@ -1403,21 +1418,24 @@ impl Daemon {
             },
         };
         let base_ref = match worktree.base_ref.clone() {
-            Some(base_ref) => base_ref,
+            Some(base_ref) => Some(base_ref),
+            // A plain folder has no branch or commit to start from.
+            None if plain => None,
             None => {
                 let branch = current_branch(&launch_worktree_root).await?;
-                if branch.is_empty() {
+                Some(if branch.is_empty() {
                     head_sha(&launch_worktree_root).await?
                 } else {
                     branch
-                }
+                })
             }
         };
         // The linked worktree the session runs in shares its markers with every session there: its own, or for a
         // session without one (e.g. a sub-session) the linked worktree it was launched in. The main checkout has none.
         let linked_root = match own_worktree_path(Some(&worktree)) {
             Some(root) => Some(root),
-            None if requested_worktree_mode == WorktreeMode::None
+            None if !plain
+                && requested_worktree_mode == WorktreeMode::None
                 && is_linked_worktree_root(&launch_worktree_root).await =>
             {
                 Some(launch_worktree_root.clone())
@@ -1436,7 +1454,7 @@ impl Daemon {
         assign(&mut prepared_session, "worktree");
         prepared_session.worktree = Some({
             let mut prepared = worktree.clone();
-            prepared.base_ref = Some(base_ref);
+            prepared.base_ref = base_ref;
             prepared
         });
         assign(&mut prepared_session, "updatedAt");

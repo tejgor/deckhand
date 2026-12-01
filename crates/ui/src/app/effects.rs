@@ -430,12 +430,13 @@ fn selected_id_effect(app: &mut App) {
     }
     app.preview_focus.scroll_offset = 0;
     if let Some(id) = id.filter(|id| !id.is_empty()) {
-        app.browse.active_tab = app
+        let tab = app
             .browse
             .session_tabs
             .get(&id)
             .copied()
             .unwrap_or(RightPaneTab::Preview);
+        app.browse.active_tab = app.usable_tab(tab);
     }
 }
 

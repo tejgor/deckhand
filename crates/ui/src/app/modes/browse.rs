@@ -384,6 +384,13 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         next_attention(app);
         return;
     }
+    // Not in the TS: in a plain folder (no Git) the keys for Git, worktrees and orchestrators say why they do nothing.
+    if app.props.plain_folder
+        && let Some(what) = needs_git(text)
+    {
+        app.set_status(Some(format!("This folder is not a Git repository, so {what}")));
+        return;
+    }
     if text == "i" && connected && selected.is_some() {
         workspace_info::open_workspace_info(app);
         return;
@@ -739,16 +746,32 @@ fn review_setup_then_restart(app: &mut App, cwd: &str, restart_mode: RestartMode
     app.review_then(cwd, Some(resume), options);
 }
 
-/// TS: Tab / ] next tab, Shift+Tab / [ previous (`step` 1 or RIGHT_TABS.length - 1).
+/// TS: Tab / ] next tab, Shift+Tab / [ previous (`step` 1 or RIGHT_TABS.length - 1). Not in the TS: a plain folder
+/// steps over the Git tab.
 pub fn cycle_tab(app: &mut App, step: usize) {
     let current = RIGHT_TABS
         .iter()
         .position(|tab| *tab == app.browse.active_tab)
         .map_or(-1, |index| index as i64);
     // TS: indexOf is -1 for an unknown tab, so the step lands one short (never the case for a known tab).
-    let next = (current + step as i64).rem_euclid(RIGHT_TABS.len() as i64) as usize;
+    let len = RIGHT_TABS.len() as i64;
+    let mut next = (current + step as i64).rem_euclid(len) as usize;
+    if app.props.plain_folder && RIGHT_TABS.get(next) == Some(&RightPaneTab::Git) {
+        next = (next as i64 + step as i64).rem_euclid(len) as usize;
+    }
     let tab = RIGHT_TABS.get(next).copied().unwrap_or(RightPaneTab::Preview);
     show_tab(app, tab);
+}
+
+/// Not in the TS: what a browse key that needs Git would have done, for the status line in a plain folder.
+fn needs_git(text: &str) -> Option<&'static str> {
+    match text {
+        "g" => Some("there is no Git tab"),
+        "i" => Some("there is no Git or pull request overview"),
+        "W" => Some("there are no worktrees"),
+        "O" => Some("orchestrators and plans are not available"),
+        _ => None,
+    }
 }
 
 /// JS `Number.parseInt(value, 10)` of a typed number (leading digits; `None` for NaN, an infinite or unsafe result).
@@ -2020,6 +2043,42 @@ pub(crate) mod tests {
         assert_eq!(undocumented_in_guide(KEYMAP), Vec::<&str>::new());
         assert_eq!(unknown_topics(KEYMAP), Vec::<&str>::new());
         assert!(KEYMAP.iter().any(|binding| binding.matches(&text("J"))));
+    }
+
+    #[test]
+    fn a_plain_folder_has_no_git_tab_and_its_git_keys_say_why() {
+        let (mut app, _rx) = app(AppProps {
+            plain_folder: true,
+            initial_active_tab: Some(RightPaneTab::Git),
+            ..AppProps::default()
+        });
+        assert_eq!(
+            app.browse.active_tab,
+            RightPaneTab::Preview,
+            "a saved Git tab opens the Preview"
+        );
+        app.data.repo_sessions = vec![session("s0", "Session 0", SessionStatus::Running)];
+        app.set_selected_id(Some("s0".into()));
+        handle_browse(&mut app, &named(Key { tab: true, ..Key::NONE }));
+        handle_browse(&mut app, &named(Key { tab: true, ..Key::NONE }));
+        assert_eq!(app.browse.active_tab, RightPaneTab::Dev, "Tab steps over Git");
+        handle_browse(&mut app, &text("["));
+        assert_eq!(app.browse.active_tab, RightPaneTab::Terminal, "and so does [");
+        for (key, why) in [
+            ("g", "there is no Git tab"),
+            ("i", "there is no Git or pull request overview"),
+            ("W", "there are no worktrees"),
+            ("O", "orchestrators and plans are not available"),
+        ] {
+            handle_browse(&mut app, &text(key));
+            assert_eq!(
+                status(&app),
+                format!("This folder is not a Git repository, so {why}"),
+                "{key}"
+            );
+            assert_eq!(app.mode, Mode::Browse, "{key}");
+            assert_eq!(app.browse.active_tab, RightPaneTab::Terminal, "{key}");
+        }
     }
 
     #[test]

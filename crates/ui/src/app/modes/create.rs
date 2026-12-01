@@ -172,6 +172,15 @@ fn program_position(key: ProgramKey) -> usize {
 
 /// TS: n / N in browse: the form (children keep their parent's agent and directory; the repository's defaults
 /// preselect the picker).
+/// Not in the TS: `mode`, or no worktree in a plain folder (no Git), where a session runs in the folder itself.
+fn workspace_in(app: &App, mode: WorktreeMode) -> WorktreeMode {
+    if app.props.plain_folder {
+        WorktreeMode::None
+    } else {
+        mode
+    }
+}
+
 pub fn open_new_session(app: &mut App, sub_session: bool) {
     // No review here: the repository's defaults only preselect the picker (trusted or not). Creating a new worktree
     // reviews whatever it would run (see confirm_create).
@@ -201,10 +210,13 @@ pub fn open_new_session(app: &mut App, sub_session: bool) {
         app.create.base_index = 0;
         app.create.parent_id = parent.as_ref().map(|parent| parent.id.clone());
         app.create.sub_session_kind = parent.as_ref().map(|_| SubSessionKind::Clean);
-        app.create.worktree_mode = defaults
-            .as_ref()
-            .and_then(|defaults| defaults.default_workspace)
-            .unwrap_or(WorktreeMode::None);
+        app.create.worktree_mode = workspace_in(
+            app,
+            defaults
+                .as_ref()
+                .and_then(|defaults| defaults.default_workspace)
+                .unwrap_or(WorktreeMode::None),
+        );
         app.set_mode(Mode::PickProgram);
     });
     let options = ReviewOptions {
@@ -245,7 +257,7 @@ pub fn start_from_task(app: &mut App, task: &Task, parent: Option<&str>) {
         app.create.task_start = Some(start.clone());
         app.create.branch_list = None;
         app.create.base_index = 0;
-        app.create.worktree_mode = WorktreeMode::New;
+        app.create.worktree_mode = workspace_in(app, WorktreeMode::New);
         app.set_mode(Mode::PickProgram);
     });
     let options = ReviewOptions {
@@ -355,7 +367,9 @@ pub fn handle_enter_name(app: &mut App, input: &Input) {
         app.create.draft_name = js_slice(&app.create.draft_name, 0, Some(-1));
         return;
     }
-    let stays_in_parent = fork_stays_in_parent(picked_program(app), app.create.sub_session_kind);
+    // Not in the TS: a plain folder has no worktrees to choose from either.
+    let stays_in_parent =
+        fork_stays_in_parent(picked_program(app), app.create.sub_session_kind) || app.props.plain_folder;
     if key.tab {
         if stays_in_parent {
             return;
@@ -597,7 +611,7 @@ pub fn submit_create(app: &mut App, existing_worktree_path: Option<String>, proj
             .map_or_else(|| app.props.repo_root.clone(), |origin| origin.repo_root.clone()),
         cols: i64::from(layout.preview_cols),
         rows: i64::from(layout.preview_rows),
-        worktree_mode: Some(create.worktree_mode),
+        worktree_mode: Some(workspace_in(app, create.worktree_mode)),
         existing_worktree_path,
         parent_session_id: create.parent_id.clone(),
         sub_session_kind: if has_parent || fork_from_id.is_some() {
@@ -728,6 +742,8 @@ pub struct CreatePaneProps<'a> {
     /// Started from this task (n on the board).
     pub task_title: Option<&'a str>,
     pub base: Option<&'a BaseShown>,
+    /// Not in the TS: a plain folder (no Git): the session runs in it, with no worktree to choose.
+    pub plain_folder: bool,
 }
 
 /// A `<Text>` (Ink's default `wrap="wrap"`) of `segs` under `base`, wrapped to `width`.
@@ -765,6 +781,7 @@ pub fn create_pane_rows(props: &CreatePaneProps<'_>, width: usize) -> Vec<Row> {
         .fork_source_title
         .filter(|title| parent_title.is_none() && !title.is_empty());
     let workspace_label = match props.parent_workspace_label {
+        _ if props.plain_folder => "this folder (not a Git repository)".to_owned(),
         Some(label) if !label.is_empty() && (props.worktree_mode == WorktreeMode::None || stays_in_parent) => {
             label.to_owned()
         }
@@ -911,7 +928,7 @@ pub fn create_pane_rows(props: &CreatePaneProps<'_>, width: usize) -> Vec<Row> {
     rows.push(Vec::new());
     let hint: Vec<HintPart> = if pick {
         vec!["enter continue".into(), "esc cancel".into()]
-    } else if stays_in_parent {
+    } else if stays_in_parent || props.plain_folder {
         vec!["enter create".into(), "esc back".into()]
     } else {
         let mut parts: Vec<HintPart> = vec!["tab worktree".into()];
@@ -1425,6 +1442,7 @@ mod tests {
             from_handoff: false,
             task_title: None,
             base: None,
+            plain_folder: false,
         };
         assert_eq!(texts(&create_pane_rows(&pick, 60))[7], "❯ ⑂ Fork alpha");
         let props = CreatePaneProps {
@@ -1486,6 +1504,7 @@ mod tests {
             from_handoff: false,
             task_title: None,
             base: Some(&base),
+            plain_folder: false,
         };
         assert_eq!(
             texts(&create_pane_rows(&props, 60)),
@@ -1688,6 +1707,7 @@ mod tests {
             from_handoff: false,
             task_title: None,
             base: Some(&stacked),
+            plain_folder: false,
         };
         assert_eq!(
             texts(&create_pane_rows(&props, 60)),
@@ -1712,6 +1732,7 @@ mod tests {
         let rows = texts(&create_pane_rows(
             &CreatePaneProps {
                 base: Some(&flat),
+                plain_folder: false,
                 ..props
             },
             60,
@@ -1851,6 +1872,70 @@ mod tests {
             assert_eq!(app.create.sub_session_kind, Some(SubSessionKind::Clean));
             assert_eq!(app.create.worktree_mode, WorktreeMode::None);
         });
+    }
+
+    #[test]
+    fn in_a_plain_folder_the_form_has_no_worktree_to_choose() {
+        run(async {
+            let (mut app, mut rx, mut daemon) = connected();
+            app.props.plain_folder = true;
+            open_new_session(&mut app, false);
+            let request = daemon.next().await;
+            let effective = json!({"defaultWorkspace": "new"});
+            daemon
+                .respond(&request, true, project(true, json!({}), effective))
+                .await;
+            apply(&mut app, &mut rx).await;
+            assert_eq!(
+                app.create.worktree_mode,
+                WorktreeMode::None,
+                "the default workspace is ignored"
+            );
+            app.set_mode(Mode::EnterName);
+            handle_enter_name(&mut app, &tab());
+            assert_eq!(app.create.worktree_mode, WorktreeMode::None, "Tab has nothing to cycle");
+            let task: Task = serde_json::from_value(json!({
+                "id": "t1", "title": "Sort the notes", "done": false, "body": "", "meta": {}
+            }))
+            .unwrap_or_else(|error| panic!("{error}"));
+            start_from_task(&mut app, &task, None);
+            let request = daemon.next().await;
+            daemon
+                .respond(&request, true, project(false, json!({}), json!({})))
+                .await;
+            apply(&mut app, &mut rx).await;
+            assert_eq!(
+                app.create.worktree_mode,
+                WorktreeMode::None,
+                "nor does a task start one"
+            );
+        });
+        let props = CreatePaneProps {
+            mode: CreateStep::EnterName,
+            program_index: 0,
+            draft_name: "notes",
+            worktree_mode: WorktreeMode::None,
+            parent_title: None,
+            parent_workspace_label: None,
+            sub_session_kind: None,
+            show_fork_option: false,
+            fork_source_title: None,
+            show_handoff_option: false,
+            from_handoff: false,
+            task_title: None,
+            base: None,
+            plain_folder: true,
+        };
+        let rows = texts(&create_pane_rows(&props, 60));
+        assert!(
+            rows.contains(&"Workspace: this folder (not a Git repository)".to_owned()),
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows.last().map(String::as_str),
+            Some("enter create • esc back"),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -2136,6 +2221,7 @@ mod tests {
             from_handoff: false,
             task_title: Some("Write docs"),
             base: Some(&base),
+            plain_folder: false,
         };
         assert_eq!(
             texts(&create_pane_rows(&props, 60)),

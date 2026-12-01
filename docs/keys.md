@@ -25,11 +25,11 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `<` | Narrow the sidebar: 2% less of the terminal, saved as your width for every repository ([sidebar width](features.md#organizing-and-inspecting-sessions)) |
 | `>` | Widen the sidebar: 2% more of the terminal, saved |
 | `=` | Fit the sidebar to the sessions again (forgets your width) |
-| `tab`, `]` | Next tab: Preview, Terminal, Git, Dev, Notes |
+| `tab`, `]` | Next tab: Preview, Terminal, Git, Dev, Notes (no Git in a [plain folder](features.md#plain-folders)) |
 | `shift+tab`, `[` | Previous tab |
 | `p` | Show the Preview tab |
 | `t` | Show the Terminal tab |
-| `g` | Show the Git tab |
+| `g` | Show the Git tab (in a [plain folder](features.md#plain-folders) the status line says there is none) |
 | `d` | Show the Dev tab |
 | `D` | Start or stop the worktree's Dev command without leaving the tab you're on (`d` shows it); starting it stops Dev in the repository's other worktrees |
 | `a` | Show the Notes tab |

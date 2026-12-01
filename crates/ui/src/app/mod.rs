@@ -77,6 +77,15 @@ use crate::panes::help::HelpOutcome;
 use crate::panes::terminal::{shell_label, shells, shown_shell};
 use crate::theme::THEME;
 
+/// Not in the TS: `tab`, or the Preview in place of the Git tab when `plain_folder` (a saved tab, a key).
+pub fn usable_tab(plain_folder: bool, tab: RightPaneTab) -> RightPaneTab {
+    if plain_folder && tab == RightPaneTab::Git {
+        RightPaneTab::Preview
+    } else {
+        tab
+    }
+}
+
 /// TS: app.tsx RIGHT_TABS (Tab / ] order).
 pub const RIGHT_TABS: [RightPaneTab; 5] = [
     RightPaneTab::Preview,
@@ -1018,7 +1027,12 @@ impl App {
     /// TS `setActiveTab`. The active-tab effect (remember it for the session, leave tab-bound focus modes) runs in
     /// the effect phase after the update.
     pub fn set_active_tab(&mut self, tab: RightPaneTab) {
-        self.browse.active_tab = tab;
+        self.browse.active_tab = self.usable_tab(tab);
+    }
+
+    /// Not in the TS: `tab`, or the Preview in place of the Git tab in a plain folder (no Git).
+    pub fn usable_tab(&self, tab: RightPaneTab) -> RightPaneTab {
+        usable_tab(self.props.plain_folder, tab)
     }
 
     /// TS `setTasksDoc`, with `tasks` and the tree reparsed when the text changed (TS: the `[tasksDoc?.text]` memo).

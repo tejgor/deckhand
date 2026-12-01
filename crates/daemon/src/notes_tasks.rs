@@ -36,7 +36,7 @@ use deckhand_protocol::records::WorktreeRecord;
 use deckhand_protocol::wire::{CwdRequest, Loose, OpenNote, PromoteNoteItem, SaveNote, TaskOpRequest};
 use deckhand_protocol::{KeyOrder, Ordered};
 use deckhand_sys::async_util::{SharedTask, spawn};
-use deckhand_sys::git::resolve_repo_context;
+use deckhand_sys::git::{plain_folder_root, resolve_repo_context};
 use deckhand_sys::notes_store::{NoteId, NoteKind, NotesStore, note_file_path, note_file_stem};
 use futures::FutureExt;
 
@@ -235,9 +235,16 @@ impl Daemon {
                 let daemon = self.downgrade();
                 let target = resolved.clone();
                 let task = spawn(async move {
-                    let key = resolve_repo_context(&target)
-                        .await
-                        .map(|context| repo_note_id(&context.trust_root));
+                    // Not in the TS: a plain folder (in no Git repository) keys its own list by its real path, as a
+                    // repository's main checkout does, so it keeps the list if it later becomes one. Only when no
+                    // `.git` is there: a checkout Git cannot read yet is tried again instead.
+                    let key = match resolve_repo_context(&target).await {
+                        Ok(context) => Ok(repo_note_id(&context.trust_root)),
+                        Err(error) => plain_folder_root(&target)
+                            .await
+                            .map(|root| repo_note_id(&root))
+                            .ok_or(error),
+                    };
                     // A failed lookup is tried again next time (the checkout may be ready by then).
                     if key.is_err()
                         && let Some(daemon) = daemon.upgrade()

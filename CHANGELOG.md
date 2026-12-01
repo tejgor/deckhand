@@ -4,6 +4,10 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- **Plain folders**: Deckhand opens in a folder that is not a Git repository, for scratch work. Sessions and sub-sessions run in the folder itself (no worktrees, so they share its files); the task list, notes, messages, Dev and Settings work as in a repository, and the keys for Git, worktrees, merges, orchestrators and plans say why they do nothing. It refuses your home folder and `/`. Needs a daemon restart. See [Plain folders](docs/features.md#plain-folders).
+
 ### Fixed
 
 - **A repository inside another keeps its sessions and plans to itself**: Deckhand opened in a folder that is a Git repository listed every session working in a project folder inside it that is its own repository (all of `~/Developer/Tools/deckhand`'s sessions from `~/Developer/Tools`, say), starting Dev there stopped Dev in those projects, and a Deckhand opened in such a project heard of plans waiting in the repository around it (and `P` could open one). Their sessions and plans stay in their own checkout now; sessions in a subfolder or an in-repository worktree (`.worktrees/`) of the checkout are still listed. Needs a daemon restart. See [Checkouts and the session list](docs/features.md#checkouts-and-the-session-list).

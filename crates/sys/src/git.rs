@@ -239,6 +239,82 @@ pub fn is_main_checkout(path: &str) -> bool {
     !path.is_empty() && std::path::Path::new(path).join(".git").is_dir()
 }
 
+/// Not in the TS: where a Deckhand opened in a folder works. `plain`: the folder is in no Git repository, so it is the
+/// root itself (its real path, as Git's toplevel is) and there are no worktrees, branches or merges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRoot {
+    pub root: String,
+    pub plain: bool,
+}
+
+/// Not in the TS: the repository `cwd` (default the process cwd) is in, or `cwd` itself when it is a plain folder
+/// ([`is_plain_folder`]). The home folder and `/` are refused: everything below them would be one list.
+pub async fn find_launch_root(cwd: Option<&str>) -> Result<LaunchRoot> {
+    let owned;
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => {
+            owned = paths::current_dir().to_string_lossy().into_owned();
+            &owned
+        }
+    };
+    let error = match find_repo_root(Some(cwd)).await {
+        Ok(root) => return Ok(LaunchRoot { root, plain: false }),
+        Err(error) => error,
+    };
+    let Some(root) = plain_folder_root(cwd).await else {
+        return Err(DhError::msg(format!(
+            "deckhand could not read the Git repository here: {error}"
+        )));
+    };
+    let home = paths::home_dir().to_string_lossy().into_owned();
+    if root == "/" || root == realpath_or(&home, path::resolve(&home)).await {
+        let place = if root == "/" { "/" } else { "your home folder" };
+        return Err(DhError::msg(format!(
+            "deckhand opens in a project folder or Git repository, not in {place}: everything below it would be one list"
+        )));
+    }
+    Ok(LaunchRoot { root, plain: true })
+}
+
+/// Not in the TS: whether `dir` is a folder in no Git repository: it exists, neither it nor a folder above it has a
+/// `.git` (a directory, or a worktree's or submodule's file), and Git finds no repository there either (a bare one has
+/// no `.git`). Decided from the folders and Git's exit status, not from its error text.
+pub async fn is_plain_folder(dir: &str) -> bool {
+    plain_folder_root(dir).await.is_some()
+}
+
+/// Not in the TS: `dir`'s real path when it is a plain folder ([`is_plain_folder`]): the root of its own list.
+pub async fn plain_folder_root(dir: &str) -> Option<String> {
+    if dir.is_empty() || !tokio::fs::metadata(dir).await.is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let real = realpath_or(dir, path::resolve(dir)).await;
+    let mut current = Some(std::path::Path::new(&real));
+    while let Some(folder) = current {
+        if tokio::fs::symlink_metadata(folder.join(".git")).await.is_ok() {
+            return None;
+        }
+        current = folder.parent();
+    }
+    if optional_git(&real, &["rev-parse", "--git-dir"], None).await.is_some() {
+        return None;
+    }
+    Some(real)
+}
+
+/// Not in the TS: a plain folder's stand-in for [`resolve_repo_context`] ([`plain_folder_root`]): the folder is its own
+/// checkout, main checkout and trust key, and has no Git directory.
+pub async fn plain_folder_context(dir: &str) -> Option<RepoContext> {
+    let root = plain_folder_root(dir).await?;
+    Some(RepoContext {
+        root: root.clone(),
+        common_dir: String::new(),
+        main_root: Some(root.clone()),
+        trust_root: root,
+    })
+}
+
 /// TS: git.ts findGitCommonDir (absolute).
 pub async fn find_git_common_dir(cwd: &str) -> std::result::Result<String, ExecError> {
     git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None).await
@@ -1740,6 +1816,47 @@ mod tests {
         assert_eq!(branch_creation_commit(&fresh, "--all").await, None);
         assert_eq!(branch_creation_commit(&fresh, "missing").await, None);
         assert_eq!(branch_has_own_commits(&fresh, "missing").await, None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deckhand_opens_in_a_repository_or_a_plain_folder_but_not_at_the_top() {
+        let fx = Fixture::new();
+        let in_repo = Path::new(&fx.root).join("src");
+        std::fs::create_dir(&in_repo).unwrap();
+        assert_eq!(
+            find_launch_root(Some(&in_repo.to_string_lossy())).await.unwrap(),
+            LaunchRoot {
+                root: fx.root.clone(),
+                plain: false
+            },
+            "a folder in a repository opens the repository"
+        );
+        assert!(!is_plain_folder(&in_repo.to_string_lossy()).await);
+        let worktree = fx.worktree("plain-check");
+        assert!(!is_plain_folder(&worktree).await, "a linked worktree (its .git a file)");
+
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = real(scratch.path()).to_owned() + "/tools";
+        let nested = format!("{tools}/stem");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(is_plain_folder(&tools).await);
+        assert_eq!(
+            find_launch_root(Some(&nested)).await.unwrap(),
+            LaunchRoot {
+                root: nested.clone(),
+                plain: true
+            },
+            "a plain folder is its own root, not the folder around it"
+        );
+        assert!(!is_plain_folder(&format!("{tools}/missing")).await, "a missing folder");
+        let bare = format!("{tools}/bare.git");
+        tgit(&tools, &["init", "-q", "--bare", &bare]);
+        assert!(!is_plain_folder(&bare).await, "a bare repository");
+        assert!(find_launch_root(Some(&bare)).await.is_err(), "is refused, as before");
+        assert_eq!(
+            find_launch_root(Some("/")).await.unwrap_err().to_string(),
+            "deckhand opens in a project folder or Git repository, not in /: everything below it would be one list"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

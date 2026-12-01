@@ -224,6 +224,8 @@ pub struct FooterHintInput<'a> {
     pub terminal_action: Option<&'a TerminalActionHint>,
     /// Not in the TS: the Dev tab's process switch (`v next: <name>`), with named processes.
     pub dev_switch: Option<&'a str>,
+    /// Not in the TS: a plain folder (no Git) has no worktrees to list (`W`).
+    pub plain_folder: bool,
 }
 
 /// A hint part dropped at level `drop` (TS `{text, drop}`).
@@ -471,6 +473,7 @@ fn footer_rows_for(app: &App, derived: &Derived) -> [Row; 2] {
                 notes_hint: notes_hint.as_deref(),
                 terminal_action: terminal_action.as_ref(),
                 dev_switch: dev_switch.as_deref(),
+                plain_folder: app.props.plain_folder,
             });
             (text, THEME.hint)
         }
@@ -711,6 +714,7 @@ fn render_tabbed_pane_for(app: &mut App, derived: &Derived, buf: &mut Buffer, ar
     let badges = TabBadges {
         dev_running: selected.is_some_and(|session| session.dev_running == Some(true)),
         open_steps: selected.map_or(0, |session| open_step_count(&app.data.task_list, session)),
+        no_git: app.props.plain_folder,
     };
     render_tab_bar(
         app.browse.active_tab,
@@ -1058,6 +1062,7 @@ fn render_content_for(app: &mut App, derived: &Derived, buf: &mut Buffer, area: 
                 from_handoff: create.handoff_from_id.is_some(),
                 task_title: create.task_start.as_ref().map(|task| task.title.as_str()),
                 base: Some(&base),
+                plain_folder: app.props.plain_folder,
             };
             app.dialog.last = render_create_dialog(&props, buf, right, view);
         }
@@ -1258,7 +1263,7 @@ pub fn browse_hint_parts(input: &FooterHintInput<'_>) -> Vec<HintPart> {
         editor,
         Some("? help".into()),
         Some(dropped("n new", 1)),
-        Some(dropped("W worktrees", 2)),
+        (!input.plain_folder).then(|| dropped("W worktrees", 2)),
         Some(dropped("C settings", 1)),
         Some(dropped("r run", 3)),
         Some(dropped("/ search", 2)),
@@ -1562,6 +1567,7 @@ mod tests {
             notes_hint: None,
             terminal_action: None,
             dev_switch: None,
+            plain_folder: false,
         })
     }
 
@@ -1611,6 +1617,7 @@ mod tests {
             notes_hint: None,
             terminal_action: Some(&on_action),
             dev_switch: None,
+            plain_folder: false,
         });
         assert!(text.starts_with("enter open • v shell • "), "{text}");
     }
@@ -1627,6 +1634,7 @@ mod tests {
             notes_hint: None,
             terminal_action: None,
             dev_switch: None,
+            plain_folder: false,
         };
         assert_eq!(footer_hint(&input(Mode::Tasks)), "");
         assert_eq!(footer_hint(&input(Mode::NotesFocus)), "esc done");

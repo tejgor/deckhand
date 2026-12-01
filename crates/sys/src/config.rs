@@ -17,7 +17,7 @@ use deckhand_core::project_config::{
 use deckhand_protocol::Ordered;
 use deckhand_protocol::data::{LoadedProject, ProjectConfig, SaveTrust};
 
-use crate::git::{RepoContext, resolve_repo_context};
+use crate::git::{RepoContext, plain_folder_context, resolve_repo_context};
 
 /// TS: projectConfig.ts readBoundedUtf8 result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +123,11 @@ fn bounded(max: usize) -> ReadBounded {
 pub async fn load_project_config(cwd: &str, context: Option<&RepoContext>) -> Result<LoadedProject> {
     let context = match context {
         Some(context) => context.clone(),
-        None => resolve_repo_context(cwd).await?,
+        // Not in the TS: a plain folder has its own deckhand.json and trust.
+        None => match resolve_repo_context(cwd).await {
+            Ok(context) => context,
+            Err(error) => plain_folder_context(cwd).await.ok_or(error)?,
+        },
     };
     let RepoContext {
         root,
