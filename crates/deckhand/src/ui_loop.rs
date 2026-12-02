@@ -390,7 +390,7 @@ pub fn record_attach(ui_state: &mut UiState, session_id: &str, target: AttachTar
 }
 
 /// TS: cli.ts after attaching to the agent: its reply counts as read now. The daemon records it (`set-reply-read`),
-/// so every UI and the status line agree; a failure leaves the reply unread, which `U` or the next attach fixes.
+/// so every UI and the status line agree; a failure leaves the reply unread, which `u` or the next attach fixes.
 async fn record_reply_read(session_id: &str) {
     let message = Request::SetReplyRead(SetReplyRead {
         request_id: uuid::Uuid::new_v4().to_string(),

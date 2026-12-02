@@ -241,7 +241,7 @@ pub static KEYMAP: Keymap = &[
         help: HelpRef::Topic("Sessions"),
     },
     Binding {
-        keys: &[KeySpec::Char("U")],
+        keys: &[KeySpec::Char("u")],
         action: "mark the reply unread / read",
         help: HelpRef::Topic("Sessions"),
     },
@@ -644,7 +644,7 @@ pub fn handle_browse(app: &mut App, input: &Input) {
         toggle_selected_done(app);
         return;
     }
-    if text == "U" {
+    if text == "u" {
         toggle_selected_reply_read(app);
         return;
     }
@@ -1648,7 +1648,7 @@ fn apply_cascade(app: &mut App, offer: &CascadeOffer) {
     }));
 }
 
-/// Not in the TS: U marks the reply that ended the selected session's last turn unread, or read again (the daemon
+/// Not in the TS: u marks the reply that ended the selected session's last turn unread, or read again (the daemon
 /// keeps it).
 pub fn toggle_selected_reply_read(app: &mut App) {
     let (Some(client), Some(session)) = (app.client(), app.selected_session()) else {
@@ -3054,7 +3054,7 @@ pub(crate) mod tests {
             let (mut app, mut rx) = with_sessions(1);
             let mut daemon = Daemon::connect(&mut app);
             // Nothing ended yet: nothing to mark, and nothing is sent.
-            handle_browse(&mut app, &text("U"));
+            handle_browse(&mut app, &text("u"));
             assert_eq!(
                 app.messages.status_message.as_deref(),
                 Some("No reply to mark unread: its agent has not finished a turn")
@@ -3070,7 +3070,7 @@ pub(crate) mod tests {
             });
             session.reply_read_at = Some("2026-01-02T00:05:00.000Z".to_owned());
             app.data.repo_sessions[0] = session.clone();
-            handle_browse(&mut app, &text("U"));
+            handle_browse(&mut app, &text("u"));
             let request = daemon.next().await;
             assert_eq!(request["type"], "set-reply-read");
             assert_eq!(request["read"], false);
@@ -3079,7 +3079,7 @@ pub(crate) mod tests {
             apply(&mut app, &mut rx).await;
             assert_eq!(app.messages.status_message.as_deref(), Some("Marked unread: Session 0"));
             assert!(session_has_unread_reply(&app.sessions()[0]));
-            handle_browse(&mut app, &text("U"));
+            handle_browse(&mut app, &text("u"));
             let request = daemon.next().await;
             assert_eq!(request["read"], true);
             session.reply_read_at = Some("2026-01-02T00:06:00.000Z".to_owned());

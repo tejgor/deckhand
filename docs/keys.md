@@ -51,7 +51,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `S` `S` | Restart the selected exited session with a fresh conversation (press twice: the old conversation can't be resumed from Deckhand afterwards) |
 | `space` | Mark the selected session done or not done (`☑`) |
 | `y` | After `space`, `A`, `backspace` or a stop on a session with sub-sessions, while the status line offers it: do the same to its sub-sessions (any other key lets it go) |
-| `U` | Mark the selected session's finished reply unread (`◆`), or read again ([unread replies](features.md#organizing-and-inspecting-sessions)) |
+| `u` | Mark the selected session's finished reply unread (`◆`), or read again ([unread replies](features.md#organizing-and-inspecting-sessions)) |
 | `m` | Merge the selected session's worktree into the current branch, uncommitted; `t` in the confirmation chooses another checkout ([merging](features.md#merging-and-done)) |
 | `M` | Set or clear the worktree's merged marker without merging |
 | `r` | Open your [actions](#run-list), with the last one's output under the list |
@@ -128,7 +128,7 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `●` | Before the title: idle |
 | `○` | Before the title: exited |
 | `?` | Before the title: needs you (agent signals) |
-| `◆` | Before the title: response ended, unread until you attach to the agent or press `U` (agent signals) |
+| `◆` | Before the title: response ended, unread until you attach to the agent or press `u` (agent signals) |
 | `!` | Before the title: failed (red) or interrupted (yellow) |
 | `⌛` | Before the title: rate-limited (agent signals) |
 | `▾` / `▸` | Parent with sub-sessions, expanded / collapsed (`c`); `+N` after its title counts the ones hidden |

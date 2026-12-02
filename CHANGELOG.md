@@ -9,6 +9,10 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 - **Search in long lists**: `/` searches the Tasks board (`b`: lines by title, note and brief, finished ones too) and its Notes view, the Git tab's files (after `→`, by path) and the Worktrees screen (`W`: by branch, path and session), as it does the session list. Every word must match; `enter` keeps the search and `esc` clears it. Under a search, `a`/`A` on the Git tab and `x` on the *Merged · safe to delete* heading wait until it is cleared, since they act on hidden rows too. See [Git changes](docs/features.md#git-changes), [Tasks](docs/features.md#tasks) and [Worktrees](docs/features.md#worktrees-w).
 - **Plain folders**: Deckhand opens in a folder that is not a Git repository, for scratch work. Sessions and sub-sessions run in the folder itself (no worktrees, so they share its files); the task list, notes, messages, Dev and Settings work as in a repository, and the keys for Git, worktrees, merges, orchestrators and plans say why they do nothing. It refuses your home folder and `/`. Needs a daemon restart. See [Plain folders](docs/features.md#plain-folders).
 
+### Changed
+
+- **Mark unread is now `u`**: marking a finished reply unread or read again uses lowercase `u` instead of `U` (no Shift). See [Keys](docs/keys.md#session-list).
+
 ### Fixed
 
 - **Slow trackpad scrolling in the Preview no longer shakes**: while typing to an agent in the Preview, sideways scrolling counted as up and down, so the sideways drift of a slow two-finger scroll (which Ghostty reports) moved the view back and forth instead of scrolling it. Sideways scrolling is now ignored there.

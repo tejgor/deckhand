@@ -85,7 +85,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "Mark done / not done (☑) / sub-sessions too, when offered",
             },
             HelpLine::Key {
-                keys: "U",
+                keys: "u",
                 text: "Mark its finished reply unread (◆) / read again",
             },
             HelpLine::Key {
