@@ -134,7 +134,7 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `▾` / `▸` | Parent with sub-sessions, expanded / collapsed (`c`); `+N` after its title counts the ones hidden |
 | `↳` | Clean sub-session |
 | `⑂` | Forked sub-session |
-| `◎` | Before the status: an orchestrator (`O`), named after its idea. Its details say `◎ orchestrator · plans and dispatches sessions`; its sub-sessions' say `↳ sub-session of ◎ <idea>`, and in sections by state they sit under a line naming it (`◎ Rework auth ┄┄┄`) |
+| `◎` | Right after the title: an orchestrator (`O`), named after its idea (cut before the mark when narrow). Its details say `◎ orchestrator · plans and dispatches sessions`; its sub-sessions' say `↳ sub-session of ◎ <idea>`, and in sections by state they sit under a line naming it (`◎ Rework auth ┄┄┄`) |
 | `· name` | After a sub-session's title: its parent, when it isn't listed right above it (another section, a search); cut first when narrow |
 | `▶` | After the title: the worktree's Dev command runs (on its first row; muted on the worktree's other rows, which share it) |
 | `✉N` | After the title: N [messages](features.md#messages-between-sessions) wait to be typed into it once it is idle (`e` lists them) |

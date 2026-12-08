@@ -276,7 +276,7 @@ pub fn part_style_spec(part: &RowPart, row: &SidebarRow) -> PartStyleSpec {
         return spec(INK_THEME.muted, !readable);
     }
     // Done: the title (and tree) muted, not dim; the status glyph keeps its color, so a signal still shows.
-    if row.done && matches!(part.role, RowRole::Title | RowRole::Tree) {
+    if row.done && matches!(part.role, RowRole::Title | RowRole::Tree | RowRole::Role) {
         return spec(INK_THEME.muted, false);
     }
     match part.role {
@@ -291,7 +291,7 @@ pub fn part_style_spec(part: &RowPart, row: &SidebarRow) -> PartStyleSpec {
         RowRole::Dev => spec(INK_THEME.success, false),
         RowRole::Messages => spec(INK_THEME.accent, false),
         RowRole::Cleanup => spec(INK_THEME.error, false),
-        RowRole::Tree | RowRole::Status | RowRole::Title => spec(row.color, false),
+        RowRole::Tree | RowRole::Status | RowRole::Title | RowRole::Role => spec(row.color, false),
         RowRole::Cursor | RowRole::Gap => PartStyleSpec::default(),
     }
 }
@@ -1190,7 +1190,7 @@ mod tests {
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{lines:#?}");
         let idle = at("Idle 2 ──");
         assert!(
-            at("◎ ● Rework auth") > idle && at("◎ ● Speed up the build") > idle,
+            at("● Rework auth ◎") > idle && at("● Speed up the build ◎") > idle,
             "{lines:#?}"
         );
         assert!(!lines.iter().any(|line| line.contains("Orchestrator ")), "{lines:#?}");

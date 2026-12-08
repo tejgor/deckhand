@@ -140,7 +140,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "↳ ⑂  ◎",
-                text: "Clean / forked sub-session · an orchestrator (O)",
+                text: "Clean / forked sub-session · orchestrator (O; after the title)",
             },
             HelpLine::Key {
                 keys: "▶",

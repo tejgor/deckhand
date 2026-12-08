@@ -5,8 +5,8 @@
 │› 1   ↳ ⠋ Token storage             ✶ │
 │╎ 2   ↳ ⠋ Login UI                  ✶ │
 │  Idle 2 ──────────────────────────── │
-│╎ 3 ◎ ● Rework auth                 ✶ │
-│╎ 4 ◎ ● Speed up the build          ✶ │
+│╎ 3 ● Rework auth ◎                 ✶ │
+│╎ 4 ● Speed up the build ◎          ✶ │
 │                                      │
 │                                      │
 │                                      │

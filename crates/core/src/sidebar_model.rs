@@ -73,6 +73,10 @@ pub enum RowRole {
     /// Not in the TS: ` · parent title` after a sub-session listed apart from its parent (muted, cut first).
     #[serde(rename = "parent")]
     Parent,
+    /// Not in the TS: ` ◎` right after an orchestrator's title (styled as the title; never dropped, the title is cut
+    /// first).
+    #[serde(rename = "role")]
+    Role,
     /// Not in the TS: `✉N`: N messages from other sessions (or you) wait to be typed into it
     /// ([`crate::messages_model`]).
     #[serde(rename = "messages")]
@@ -112,7 +116,7 @@ pub const DONE_MARKER: &str = "☑";
 /// TS: sidebarModel.ts OUTDATED_MARKER.
 pub const OUTDATED_MARKER: &str = "↑";
 
-/// Not in the TS: the orchestrator's marker, in its row's tree (before the status) and on its details lines.
+/// Not in the TS: the orchestrator's marker, right after its row's title and on its details lines.
 pub const ORCHESTRATOR_MARKER: &str = "◎";
 
 /// TS: sidebarModel.ts MIN_TITLE (title columns below which suffix markers are dropped).
@@ -295,7 +299,7 @@ fn parent_of<'a>(session: &SessionRecord, sessions: &[&'a SessionRecord]) -> Opt
     sessions.iter().copied().find(|candidate| candidate.id == parent)
 }
 
-/// Columns of indent before a row's ▾ ▸ and ↳ ⑂: for each ancestor `listed` shows, its ▾ and its own ↳ ⑂ or ◎ (a
+/// Columns of indent before a row's ▾ ▸ and ↳ ⑂: for each ancestor `listed` shows, its ▾ and its own ↳ ⑂ (a
 /// top-level session has no ↳ ⑂), so a sub-session's marker starts under its parent's status glyph at every depth.
 /// Two columns a level would put a grandchild's title under its parent's, the parent's ▾ having taken the step.
 /// `apart` (the state view's row under a line naming its parent) adds one step.
@@ -304,23 +308,12 @@ fn tree_indent(session: &SessionRecord, listed: &[&SessionRecord], apart: bool) 
     let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
     let mut current = session;
     while let Some(parent) = parent_of(current, listed).filter(|parent| seen.insert(parent.id.as_str())) {
-        // Its ▾, then its own ↳ ⑂ and ◎.
+        // Its ▾, then its own ↳ ⑂.
         let kind = if parent.sub_session_kind.is_some() { 2 } else { 0 };
-        let role = if role_mark(parent).is_empty() { 0 } else { 2 };
-        indent += 2 + kind + role;
+        indent += 2 + kind;
         current = parent;
     }
     indent
-}
-
-/// Not in the TS: `◎ ` in the orchestrator's tree (its role, after any ▾ ▸), else nothing; [`tree_indent`] counts two
-/// columns for it.
-fn role_mark(session: &SessionRecord) -> &'static str {
-    if session.role == Some(SessionRole::Orchestrator) {
-        "◎ "
-    } else {
-        ""
-    }
 }
 
 /// The sessions `filter` lists (as ▾ ▸ and +N count them, whatever the search), and in the state view each section's.
@@ -471,7 +464,7 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
             };
         }
         let marks = format!(
-            "{}{}{}",
+            "{}{}",
             if has_children {
                 if collapsed { "▸ " } else { "▾ " }
             } else {
@@ -482,7 +475,6 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
                 Some(SubSessionKind::Clean) => "↳ ",
                 None => "",
             },
-            role_mark(session)
         );
         let mut prefix = vec![
             if selected {
@@ -508,7 +500,17 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         // which rows always had (on a very narrow row that indent wins over the title and is cut with the row).
         let full_title = display_session_title(session, input.all_sessions);
         let min_title = jnum(MIN_TITLE).min(jlen(&full_title));
-        let room = width - parts_width(&prefix) - jlen(&marks) - 1 - jlen(program_glyph(session.program)) - min_title;
+        // Not in the TS: an orchestrator's ◎ follows its title, so its title starts where any top-level title does.
+        let role_part = (session.role == Some(SessionRole::Orchestrator))
+            .then(|| part(format!(" {ORCHESTRATOR_MARKER}"), RowRole::Role));
+        let role_width = role_part.as_ref().map_or(0, |part| jlen(&part.text));
+        let room = width
+            - parts_width(&prefix)
+            - jlen(&marks)
+            - role_width
+            - 1
+            - jlen(program_glyph(session.program))
+            - min_title;
         let indent = tree_indent(session, listed, apart).min(usize::try_from(room).unwrap_or(0).max(2 * depth.min(4)));
         let tree = format!("{}{marks}", " ".repeat(indent));
         if !tree.is_empty() {
@@ -555,7 +557,8 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         }
         suffix.push(part(program_glyph(session.program), RowRole::Agent));
         let suffix_width = |suffix: &[RowPart]| parts_width(suffix) + jnum(suffix.len()) - 1;
-        let prefix_width = parts_width(&prefix);
+        // The ◎ goes with the title: it takes its columns before the title does, and is never dropped.
+        let prefix_width = parts_width(&prefix) + role_width;
         for role in DROP_ORDER {
             if width - prefix_width - 1 - suffix_width(&suffix) >= min_title {
                 break;
@@ -585,6 +588,7 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         let gap = (width - prefix_width - jlen(&title) - parent_width - suffix_width(&suffix)).max(1);
         let mut parts = prefix;
         parts.push(part(title, RowRole::Title));
+        parts.extend(role_part);
         parts.extend(parent_part);
         parts.push(part(" ".repeat(usize::try_from(gap).unwrap_or(1)), RowRole::Gap));
         for (at, item) in suffix.into_iter().enumerate() {
@@ -2507,7 +2511,7 @@ mod tests {
     }
 
     #[test]
-    fn the_orchestrator_is_marked_in_its_tree_and_its_children_indent_past_the_mark() {
+    fn the_orchestrator_is_marked_after_its_title_and_its_children_indent_as_under_any_parent() {
         let orchestrator = sess("o", json!({"title": "Orchestrator", "role": "orchestrator"}));
         let child = sess(
             "k",
@@ -2517,22 +2521,23 @@ mod tests {
         let list = [orchestrator, child, plain];
         let all = refs(&list);
         let rows = texts(&all, Opts::default());
-        assert_eq!(rows[0], "  1 ▾ ◎ ● Orchestrator                      ✶");
+        assert_eq!(rows[0], "  1 ▾ ● Orchestrator ◎                      ✶");
         // The child's ↳ starts under the orchestrator's status glyph, as under any parent's.
-        assert_eq!(rows[1], "  2     ↳ ● Kid                             ✶");
+        assert_eq!(rows[1], "  2   ↳ ● Kid                               ✶");
         assert_eq!(rows[2], "  3 ● Plain                                 ✶");
-        // Every row keeps the width the drop rules give it, and the mark is part of the tree.
+        // Every row keeps the width the drop rules give it; the mark is its own part, after the title, not the tree.
         let parts = rows_of(&all, Opts::default());
         assert!(parts.iter().all(|row| js_len(&row_text(row)) == 45));
-        assert_eq!(
+        let role = |role: RowRole| {
             parts[0]
                 .parts
                 .iter()
-                .find(|part| part.role == RowRole::Tree)
-                .map(|part| part.text.as_str()),
-            Some("▾ ◎ ")
-        );
-        // Narrow, the title keeps its minimum: the mark stays, the title is cut.
+                .find(|part| part.role == role)
+                .map(|part| part.text.as_str())
+        };
+        assert_eq!(role(RowRole::Tree), Some("▾ "));
+        assert_eq!(role(RowRole::Role), Some(" ◎"));
+        // Narrow, the title keeps its minimum: the mark stays right after it, the title is cut.
         let narrow = texts(
             &all[..1],
             Opts {
@@ -2540,7 +2545,7 @@ mod tests {
                 ..Opts::default()
             },
         );
-        assert_eq!(narrow[0], "  1 ◎ ● Orche… ✶");
+        assert_eq!(narrow[0], "  1 ● Orche… ◎ ✶");
     }
 
     #[test]
