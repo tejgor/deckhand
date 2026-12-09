@@ -220,10 +220,12 @@ string_union!(
 
 string_union!(
     /// Not in the TS: what a partly collapsed parent hides of its sub-sessions (`c`): the exited ones, or the exited
-    /// and done ones. Collapsed whole is `collapsedSessionIds`.
+    /// and done ones. Collapsed whole is `collapsedSessionIds`. `Open` hides none: a sub-session set to show every one
+    /// of its own under an ancestor that hides some (the nearest ancestor with a level decides).
     CollapseLevel {
         Exited = "exited",
         Done = "done",
+        Open = "open",
     }
 );
 

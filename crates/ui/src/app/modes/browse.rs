@@ -13,7 +13,7 @@ use deckhand_core::session_features::{
     filter_session_list, session_blocked, session_has_unread_reply, session_needs_attention,
 };
 use deckhand_core::session_order::{
-    parent_of, partly_collapsed_hidden, place_session, session_descendants, session_has_children,
+    governing_collapse_level, parent_of, partly_collapsed_hidden, place_session, session_descendants, session_has_children,
     sort_sessions_for_sidebar, step_placement,
 };
 use deckhand_core::session_sections::{TimeOrder, session_section};
@@ -883,40 +883,74 @@ const FOLDS: [Fold; 4] = [
     Fold::Whole,
 ];
 
-fn fold_of(app: &App, id: &str) -> Fold {
+/// How `id` lists its sub-sessions now: its own fold, else that of its nearest ancestor hiding some (a partial fold
+/// reaches every depth until a sub-session has its own).
+fn fold_of(app: &App, id: &str, listed: &[&SessionRecord]) -> Fold {
     if app.browse.collapsed_session_ids.contains(id) {
-        Fold::Whole
-    } else {
-        app.browse
-            .collapse_levels
-            .get(id)
-            .map_or(Fold::Open, |level| Fold::Partly(*level))
+        return Fold::Whole;
+    }
+    let level = app
+        .browse
+        .collapse_levels
+        .get(id)
+        .copied()
+        .or_else(|| inherited_level(app, id, listed));
+    match level {
+        None | Some(CollapseLevel::Open) => Fold::Open,
+        Some(level) => Fold::Partly(level),
     }
 }
 
+/// The level `id`'s nearest ancestor with one gives it (none, or `Open`, when nothing above hides any).
+fn inherited_level(app: &App, id: &str, listed: &[&SessionRecord]) -> Option<CollapseLevel> {
+    let session = listed.iter().find(|session| session.id == id)?;
+    governing_collapse_level(session, listed, &app.browse.collapse_levels)
+}
+
+/// The levels with `parent` set to `fold` (partial or open): `Open` is kept only where an ancestor hides some, and a
+/// level equal to the inherited one is left to follow it.
+fn levels_with(app: &App, parent: &str, listed: &[&SessionRecord], fold: Fold) -> IndexMap<String, CollapseLevel> {
+    let mut levels = app.browse.collapse_levels.clone();
+    let inherited = inherited_level(app, parent, listed).filter(|level| *level != CollapseLevel::Open);
+    let own = match fold {
+        Fold::Open => inherited.map(|_| CollapseLevel::Open),
+        Fold::Partly(level) => (inherited != Some(level)).then_some(level),
+        Fold::Whole => None,
+    };
+    match own {
+        Some(level) => levels.insert(parent.to_owned(), level),
+        None => levels.shift_remove(parent),
+    };
+    levels
+}
+
 /// How many of `parent`'s sub-sessions (in `listed`) `fold` hides, as they are now.
-fn fold_hides(parent: &str, listed: &[&SessionRecord], fold: Fold) -> usize {
+fn fold_hides(app: &App, parent: &str, listed: &[&SessionRecord], fold: Fold) -> usize {
     match fold {
         Fold::Open => 0,
         Fold::Whole => session_descendants(parent, listed).len(),
-        Fold::Partly(level) => {
-            partly_collapsed_hidden(listed, &IndexMap::from([(parent.to_owned(), level)]), None).len()
+        Fold::Partly(_) => {
+            let hidden = partly_collapsed_hidden(listed, &levels_with(app, parent, listed, fold), None);
+            session_descendants(parent, listed)
+                .into_iter()
+                .filter(|session| hidden.contains(&session.id))
+                .count()
         }
     }
 }
 
 /// The fold after `from` that changes what is listed: a partial one that hides nothing more, or every sub-session (the
 /// whole collapse says that more plainly), is skipped.
-fn next_fold(parent: &str, listed: &[&SessionRecord], from: Fold) -> Fold {
+fn next_fold(app: &App, parent: &str, listed: &[&SessionRecord], from: Fold) -> Fold {
     let total = session_descendants(parent, listed).len();
-    let hidden_now = fold_hides(parent, listed, from);
+    let hidden_now = fold_hides(app, parent, listed, from);
     let at = FOLDS.iter().position(|fold| *fold == from).unwrap_or(0);
     (1..FOLDS.len())
         .map(|step| FOLDS[(at + step) % FOLDS.len()])
         .find(|fold| match fold {
             Fold::Open => true,
             Fold::Partly(_) => {
-                let hides = fold_hides(parent, listed, *fold);
+                let hides = fold_hides(app, parent, listed, *fold);
                 hides > 0 && hides < total && hides != hidden_now
             }
             // Already hiding them all (their parent shows ▸): the next c shows them.
@@ -928,7 +962,7 @@ fn next_fold(parent: &str, listed: &[&SessionRecord], from: Fold) -> Fold {
 /// What the next `c` does, for the status line.
 fn next_fold_hint(from: Fold, next: Fold) -> &'static str {
     match (from, next) {
-        (_, Fold::Open) => "c shows them all",
+        (_, Fold::Open | Fold::Partly(CollapseLevel::Open)) => "c shows them all",
         (_, Fold::Partly(CollapseLevel::Exited)) => "c hides the exited ones",
         (Fold::Partly(CollapseLevel::Exited), Fold::Partly(CollapseLevel::Done)) => "c hides the done ones too",
         (_, Fold::Partly(CollapseLevel::Done)) => "c hides the exited and done ones",
@@ -971,24 +1005,28 @@ pub fn toggle_selected_collapse(app: &mut App) {
         app.set_error(Some("selected session has no sub-sessions".to_owned()));
         return;
     };
-    let from = fold_of(app, &parent);
-    let fold = next_fold(&parent, &listed, from);
+    let from = fold_of(app, &parent, &listed);
+    let fold = next_fold(app, &parent, &listed, from);
     app.set_error(None);
     match fold {
         Fold::Open => {
-            // Expanding shows the whole tree again, sub-sessions' own collapses too.
+            // Expanding shows the whole tree again, sub-sessions' own collapses too; under an ancestor that hides some,
+            // the parent keeps an `Open` of its own that overrides it.
+            let levels = levels_with(app, &parent, &listed, fold);
             let descendants: Vec<String> = session_descendants(&parent, &listed)
                 .into_iter()
                 .map(|session| session.id.clone())
                 .collect();
-            for id in descendants.iter().chain(std::iter::once(&parent)) {
+            app.browse.collapse_levels = levels;
+            for id in &descendants {
                 app.browse.collapsed_session_ids.shift_remove(id);
                 app.browse.collapse_levels.shift_remove(id);
             }
-        }
-        Fold::Partly(level) => {
             app.browse.collapsed_session_ids.shift_remove(&parent);
-            app.browse.collapse_levels.insert(parent.clone(), level);
+        }
+        Fold::Partly(_) => {
+            app.browse.collapsed_session_ids.shift_remove(&parent);
+            app.browse.collapse_levels = levels_with(app, &parent, &listed, fold);
         }
         Fold::Whole => {
             app.browse.collapse_levels.shift_remove(&parent);
@@ -999,9 +1037,10 @@ pub fn toggle_selected_collapse(app: &mut App) {
             }
         }
     }
-    let hides = fold_hides(&parent, &listed, fold);
+    let hides = fold_hides(app, &parent, &listed, fold);
     let done = match fold {
-        Fold::Open => format!(
+        // `Open` is never a partial fold ([`fold_of`]).
+        Fold::Open | Fold::Partly(CollapseLevel::Open) => format!(
             "Showing all {}",
             plural(session_descendants(&parent, &listed).len(), "sub-session")
         ),
@@ -1009,7 +1048,7 @@ pub fn toggle_selected_collapse(app: &mut App) {
         Fold::Partly(CollapseLevel::Done) => format!("Hiding {}", plural(hides, "exited or done sub-session")),
         Fold::Whole => format!("Collapsed {}", plural(hides, "sub-session")),
     };
-    let next = next_fold_hint(fold, next_fold(&parent, &listed, fold));
+    let next = next_fold_hint(fold, next_fold(app, &parent, &listed, fold));
     app.set_status(Some(format!("{done} · {next}")));
 }
 
@@ -2378,6 +2417,50 @@ pub(crate) mod tests {
         handle_browse(&mut app, &text("c"));
         assert_eq!(status(&app), "Showing all 2 sub-sessions · c collapses them all");
         assert_eq!(listed(&app), ["p", "a", "b"]);
+    }
+
+    #[test]
+    fn c_on_a_sub_session_with_its_own_overrides_what_its_parent_hides_under_it() {
+        let mut app = in_your_order();
+        app.data.repo_sessions = vec![
+            session("p", "Parent", SessionStatus::Running),
+            sub_session("kid", "p", SessionStatus::Running, false),
+            sub_session("kid-done", "kid", SessionStatus::Running, true),
+            sub_session("kid-live", "kid", SessionStatus::Running, false),
+            sub_session("done", "p", SessionStatus::Running, true),
+        ];
+        app.set_selected_id(Some("p".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        // The parent hiding done ones reaches its sub-session's own.
+        assert_eq!(listed(&app), ["p", "kid", "kid-live"]);
+        // On the sub-session, c steps on from what it inherits: collapse, then show all of its own.
+        app.set_selected_id(Some("kid".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(status(&app), "Collapsed 2 sub-sessions · c shows them all");
+        assert_eq!(listed(&app), ["p", "kid"]);
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(
+            status(&app),
+            "Showing all 2 sub-sessions · c hides the exited and done ones"
+        );
+        assert_eq!(listed(&app), ["p", "kid", "kid-done", "kid-live"]);
+        assert_eq!(app.browse.collapse_levels.get("kid"), Some(&CollapseLevel::Open));
+        // The parent still hides its own done one.
+        assert_eq!(app.browse.collapse_levels.get("p"), Some(&CollapseLevel::Done));
+        // Back to what the parent gives it, it follows the parent again.
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(status(&app), "Hiding 1 exited or done sub-session · c collapses them all");
+        assert_eq!(listed(&app), ["p", "kid", "kid-live"]);
+        assert_eq!(app.browse.collapse_levels.get("kid"), None);
+        // Showing all from the parent clears the sub-session's own too.
+        app.set_selected_id(Some("kid".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        handle_browse(&mut app, &text("c"));
+        app.set_selected_id(Some("p".to_owned()));
+        handle_browse(&mut app, &text("c"));
+        handle_browse(&mut app, &text("c"));
+        assert_eq!(status(&app), "Showing all 4 sub-sessions · c hides the exited and done ones");
+        assert!(app.browse.collapse_levels.is_empty());
     }
 
     #[test]

@@ -1273,20 +1273,28 @@ impl App {
         if !self.collapses_in_filter() {
             return;
         }
-        let mut lineage: HashSet<String> = HashSet::from([session_id.to_owned()]);
+        // Its ancestors, nearest first.
+        let mut ancestors: Vec<String> = Vec::new();
         let mut parent = target.parent_session_id.clone();
-        while let Some(id) = parent.filter(|id| !id.is_empty() && !lineage.contains(id)) {
+        while let Some(id) = parent.filter(|id| !id.is_empty() && id != session_id && !ancestors.contains(id)) {
             parent = sessions
                 .iter()
                 .find(|session| session.id == id)
                 .and_then(|session| session.parent_session_id.clone());
-            lineage.insert(id);
+            ancestors.push(id);
         }
-        self.browse.collapsed_session_ids.retain(|id| !lineage.contains(id));
-        // Not in the TS: an ancestor that would hide the session no longer hides anything.
-        self.browse
-            .collapse_levels
-            .retain(|id, level| id == session_id || !lineage.contains(id) || !collapse_hides(target, *level));
+        self.browse.collapsed_session_ids.retain(|id| !ancestors.contains(id));
+        // Not in the TS: the nearest ancestor with a level decides, so drop levels from the nearest up while the one
+        // deciding would hide the session.
+        for id in &ancestors {
+            match self.browse.collapse_levels.get(id) {
+                Some(level) if collapse_hides(target, *level) => {
+                    self.browse.collapse_levels.shift_remove(id);
+                }
+                Some(_) => break,
+                None => {}
+            }
+        }
     }
 
     /// TS `goToSession` (o on a task, enter on a worktree): reveal and select it, back to browse.

@@ -311,42 +311,79 @@ pub fn filter_collapsed_sessions<'a, S: SessionLike>(
 }
 
 /// Not in the TS: whether a parent partly collapsed at `level` hides `session` when it is one of its sub-sessions:
-/// exited (`Exited`, however it ended), or exited or marked done (`Done`). A done one still running that needs you (a
-/// question, an unread reply) stays listed.
+/// exited (`Exited`, however it ended), or exited or marked done (`Done`); never at `Open`. A done one still running
+/// that needs you (a question, an unread reply) stays listed.
 pub fn collapse_hides(session: &SessionRecord, level: CollapseLevel) -> bool {
     let exited = session.status == SessionStatus::Exited;
     let done = session.done_at.as_deref().is_some_and(|done_at| !done_at.is_empty());
     let hides = match level {
         CollapseLevel::Exited => exited,
         CollapseLevel::Done => exited || done,
+        CollapseLevel::Open => false,
     };
     hides && (exited || !session_needs_attention(session))
 }
 
+/// Not in the TS: the level that decides `session`'s place: that of its nearest ancestor in `levels`, so a sub-session
+/// given its own (`c` on it) overrides what a parent further up hides under it.
+pub fn governing_collapse_level<S: SessionLike>(
+    session: &SessionRecord,
+    sessions: &[S],
+    levels: &IndexMap<String, CollapseLevel>,
+) -> Option<CollapseLevel> {
+    governing_level(session, &by_id(sessions), levels)
+}
+
+fn governing_level(
+    session: &SessionRecord,
+    ids: &HashMap<&str, &SessionRecord>,
+    levels: &IndexMap<String, CollapseLevel>,
+) -> Option<CollapseLevel> {
+    let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
+    let mut parent_id = parent_of(session);
+    while let Some(parent) = parent_id.filter(|parent| seen.insert(parent)) {
+        if let Some(level) = levels.get(parent) {
+            return Some(*level);
+        }
+        parent_id = ids.get(parent).and_then(|record| parent_of(record));
+    }
+    None
+}
+
 /// Not in the TS: the sub-sessions the partly collapsed parents (`levels`) hide, decided from how each is now, so one
-/// that exits later is hidden and one resumed is listed again. A sub-session is hidden only with everything under it
-/// (a running grandchild keeps its parent listed), and `keep` (the selected session) never is, so the row you are on
-/// stays until you move off it.
+/// that exits later is hidden and one resumed is listed again. Each is decided by its nearest ancestor with a level
+/// ([`governing_collapse_level`]). A sub-session is hidden only with everything under it (a running grandchild keeps
+/// its parent listed), and `keep` (the selected session) never is, so the row you are on stays until you move off it.
 pub fn partly_collapsed_hidden<S: SessionLike>(
     sessions: &[S],
     levels: &IndexMap<String, CollapseLevel>,
     keep: Option<&str>,
 ) -> HashSet<String> {
     let mut hidden = HashSet::new();
-    for (parent, &level) in levels {
-        let descendants = session_descendants(parent, sessions);
-        for item in &descendants {
-            let session = item.session();
-            if hidden.contains(&session.id) || !collapse_hides(session, level) || Some(session.id.as_str()) == keep {
-                continue;
-            }
-            let all_hidden = session_descendants(&session.id, sessions).into_iter().all(|below| {
-                let below = below.session();
-                collapse_hides(below, level) && Some(below.id.as_str()) != keep
-            });
-            if all_hidden {
-                hidden.insert(session.id.clone());
-            }
+    if levels.is_empty() {
+        return hidden;
+    }
+    let ids = by_id(sessions);
+    // Whether each session would go, on its own account (what is under it aside).
+    let hideable: HashSet<&str> = sessions
+        .iter()
+        .map(SessionLike::session)
+        .filter(|session| {
+            Some(session.id.as_str()) != keep
+                && governing_level(session, &ids, levels).is_some_and(|level| collapse_hides(session, level))
+        })
+        .map(|session| session.id.as_str())
+        .collect();
+    for item in sessions {
+        let session = item.session();
+        if hidden.contains(&session.id) || !hideable.contains(session.id.as_str()) {
+            continue;
+        }
+        if session_descendants(&session.id, sessions)
+            .into_iter()
+            .all(|below| hideable.contains(below.session().id.as_str()))
+        {
+            hidden.insert(session.id.clone());
         }
     }
     hidden
@@ -687,6 +724,35 @@ mod tests {
         assert_eq!(
             hidden_ids(&sessions, CollapseLevel::Done, None),
             ["failed", "interrupted"]
+        );
+    }
+
+    #[test]
+    fn a_sub_session_with_its_own_level_overrides_what_a_parent_further_up_hides_under_it() {
+        let sessions = vec![
+            child("p", "", "running", false),
+            child("done", "p", "running", true),
+            child("mid", "p", "running", false),
+            child("mid-done", "mid", "running", true),
+            child("mid-exited", "mid", "exited", false),
+        ];
+        // The parent's level reaches every depth while nothing nearer has one.
+        assert_eq!(
+            hidden_ids(&sessions, CollapseLevel::Done, None),
+            ["done", "mid-done", "mid-exited"]
+        );
+        let hidden = |mid: CollapseLevel| {
+            let levels = IndexMap::from([("p".to_owned(), CollapseLevel::Done), ("mid".to_owned(), mid)]);
+            let mut ids: Vec<String> = partly_collapsed_hidden(&sessions, &levels, None).into_iter().collect();
+            ids.sort();
+            ids
+        };
+        // Set to show its own, the sub-session lists them all; the parent still hides its done one.
+        assert_eq!(hidden(CollapseLevel::Open), ["done"]);
+        assert_eq!(hidden(CollapseLevel::Exited), ["done", "mid-exited"]);
+        assert_eq!(
+            governing_collapse_level(&sessions[3], &sessions, &IndexMap::from([("p".to_owned(), CollapseLevel::Done)])),
+            Some(CollapseLevel::Done)
         );
     }
 
