@@ -312,11 +312,19 @@ pub struct BrowseState {
     pub idea: crate::app::modes::idea::IdeaPrompt,
     /// Parents collapsed whole (`▸`).
     pub collapsed_session_ids: IndexSet<String>,
-    /// Not in the TS: parents that hide some of their sub-sessions, decided from how each is now: the exited ones, or
-    /// the exited and done ones (`c`).
+    /// Not in the TS: parents that hide some of their sub-sessions (`c`): the exited ones, or the exited and done ones
+    /// (`Open` on a sub-session undoes an ancestor's under it). Only those `c` hid ([`BrowseState::fold_hidden`]) go.
     pub collapse_levels: IndexMap<String, CollapseLevel>,
     /// Legacy: the exited sub-sessions an older Deckhand hid, made `Exited` on their parents once sessions load.
     pub legacy_hidden_exited: Vec<String>,
+    /// Not in the TS: the sub-sessions `c` has hidden. A partly collapsed parent hides only these, while they still
+    /// match, so one that becomes done or exits later stays listed until the next `c`; one that comes back leaves the
+    /// set. Not kept across restarts: `None` until sessions load, then everything the levels hide.
+    pub fold_hidden: Option<std::collections::HashSet<String>>,
+    /// Not in the TS: the sessions the collapse's list held when [`BrowseState::fold_hidden`] was last kept up: only
+    /// those it saw can leave the set (a view that does not list one says nothing about it), and one new to the list
+    /// joins it if its parent hides it, not having gone while you watched.
+    pub fold_seen: std::collections::HashSet<String>,
     pub selected_id: Option<String>,
     /// TS `sessionTabsRef`: each session's last tab.
     pub session_tabs: IndexMap<String, RightPaneTab>,
@@ -794,6 +802,8 @@ impl App {
                 collapsed_session_ids: props.initial_collapsed_session_ids.iter().flatten().cloned().collect(),
                 collapse_levels: props.initial_collapse_levels.clone().unwrap_or_default(),
                 legacy_hidden_exited: props.initial_hidden_exited_session_ids.clone().unwrap_or_default(),
+                fold_hidden: None,
+                fold_seen: Default::default(),
                 selected_id: props.initial_selected_id.clone(),
                 session_tabs,
                 active_tab,

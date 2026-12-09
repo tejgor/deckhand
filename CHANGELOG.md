@@ -12,6 +12,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 ### Changed
 
 - **The orchestrator's `◎` follows its name**: in the session list an orchestrator is marked `Rework auth ◎` instead of `◎ Rework auth`, so its name starts where any top-level session's does instead of one level in, and its sub-sessions indent as under any parent. See [Sidebar](docs/keys.md#sidebar).
+- **Sub-sessions leave the list only when you press `c`**: under a parent hiding its exited or done sub-sessions, one that exits or that you mark done stays listed until the next `c`, which hides those first and keeps the step. One that comes back (resumed, or needing you) still shows at once. See [Sessions and sub-sessions](docs/features.md#sessions-and-sub-sessions).
 - **Mark unread is now `u`**: marking a finished reply unread or read again uses lowercase `u` instead of `U` (no Shift). See [Keys](docs/keys.md#session-list).
 
 ### Fixed

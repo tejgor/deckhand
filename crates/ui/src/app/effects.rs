@@ -11,6 +11,7 @@
 
 use deckhand_sys::self_update_check::read_update_check;
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use deckhand_client::attach::sanitize_terminal_title;
 use deckhand_client::live::{LiveClientHandlers, create_live_client};
 use deckhand_core::error::DhError;
 use deckhand_core::jsstr::date;
+use deckhand_core::session_order::parent_of;
 use deckhand_core::sidebar_model::{ms_until_age_changes, status_since};
 use deckhand_core::workspace::workspace_key;
 use deckhand_protocol::data::PingResult;
@@ -263,6 +265,7 @@ fn effect_pass(app: &mut App) {
     error_effect(app);
     selected_id_effect(app);
     collapsed_effect(app);
+    fold_hidden_effect(app);
     mount_effect(app);
     active_tab_effect(app);
     // Not in the TS: a plan that waited opens once the screen it waited behind is left.
@@ -470,6 +473,65 @@ fn collapsed_effect(app: &mut App) {
             listener(&steps);
         }
         app.effects.collapsed_task_steps = Some(steps);
+    }
+}
+
+/// Not in the TS: keeps what `c` hid ([`crate::app::state::BrowseState::fold_hidden`]) to what the levels still hide,
+/// so one that comes back (resumed, or now needing you) waits for the next `c` if it goes again. Only sessions the
+/// collapse's list showed last time can leave it; one new to the list (another view, a restart) joins it if hidden,
+/// and so does what goes under a hidden one, being out of sight already. Once sessions load, it starts as all the
+/// levels hide.
+fn fold_hidden_effect(app: &mut App) {
+    if !app.data.sessions_loaded {
+        return;
+    }
+    let sessions = app.sessions();
+    let listed: HashSet<String> = app
+        .collapse_listing(&sessions)
+        .into_iter()
+        .map(|session| session.id.clone())
+        .collect();
+    let live = app.partly_hideable_ids(&sessions, None);
+    let next = match &app.browse.fold_hidden {
+        None => live,
+        Some(applied) => {
+            let exists: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+            let seen = &app.browse.fold_seen;
+            // Still hidden: hideable now, or out of this list (nothing seen of it here).
+            let kept: HashSet<&str> = applied
+                .iter()
+                .filter(|id| exists.contains(id.as_str()) && (live.contains(*id) || !listed.contains(*id)))
+                .map(String::as_str)
+                .collect();
+            let parents: HashMap<&str, &str> = sessions
+                .iter()
+                .filter_map(|session| Some((session.id.as_str(), parent_of(session)?)))
+                .collect();
+            let under_kept = |id: &str| {
+                let mut seen: HashSet<&str> = HashSet::from([id]);
+                let mut parent = parents.get(id).copied();
+                while let Some(id) = parent.filter(|id| seen.insert(id)) {
+                    if kept.contains(id) {
+                        return true;
+                    }
+                    parent = parents.get(id).copied();
+                }
+                false
+            };
+            let joining: Vec<&String> = live
+                .iter()
+                .filter(|id| !kept.contains(id.as_str()) && (!seen.contains(*id) || under_kept(id)))
+                .collect();
+            kept.iter()
+                .map(|id| (*id).to_owned())
+                .chain(joining.into_iter().cloned())
+                .collect()
+        }
+    };
+    if app.browse.fold_hidden.as_ref() != Some(&next) || app.browse.fold_seen != listed {
+        ran(app);
+        app.browse.fold_hidden = Some(next);
+        app.browse.fold_seen = listed;
     }
 }
 

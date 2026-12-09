@@ -2,6 +2,7 @@
 //! keys (stop, resume, archive, done, merge), opening what a tab shows, and the doors to every other screen.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -959,6 +960,39 @@ fn next_fold(app: &App, parent: &str, listed: &[&SessionRecord], from: Fold) -> 
         .unwrap_or(Fold::Open)
 }
 
+/// The sub-sessions under `parent` that its fold would hide but that are still listed, having gone done or exited
+/// since the last `c`: those `parent`'s fold decides (not a sub-session's own below it), in sight.
+fn waiting_to_hide(app: &App, sessions: &[SessionRecord], parent: &str, listed: &[&SessionRecord]) -> Vec<String> {
+    let Some(applied) = &app.browse.fold_hidden else {
+        return Vec::new();
+    };
+    let hideable = app.partly_hideable_ids(sessions, None);
+    let visible: HashSet<String> = app.visible_of(sessions).into_iter().map(|session| session.id).collect();
+    let decided_by_parent = |session: &SessionRecord| {
+        let mut current = parent_of(session);
+        while let Some(id) = current.filter(|id| *id != parent) {
+            if app.browse.collapse_levels.contains_key(id) {
+                return false;
+            }
+            current = listed
+                .iter()
+                .find(|session| session.id == id)
+                .and_then(|session| parent_of(session));
+        }
+        current.is_some()
+    };
+    session_descendants(parent, listed)
+        .into_iter()
+        .filter(|session| {
+            hideable.contains(&session.id)
+                && !applied.contains(&session.id)
+                && visible.contains(&session.id)
+                && decided_by_parent(session)
+        })
+        .map(|session| session.id.clone())
+        .collect()
+}
+
 /// What the next `c` does, for the status line.
 fn next_fold_hint(from: Fold, next: Fold) -> &'static str {
     match (from, next) {
@@ -976,9 +1010,10 @@ fn plural(count: usize, noun: &str) -> String {
 
 /// TS `toggleSelectedCollapse` (c). Not in the TS: steps the selected parent through showing every sub-session,
 /// hiding the exited ones, hiding the exited and done ones, and collapsing them all, skipping a step that would change
-/// nothing (or hide them all: collapsing says that). What a step hides follows the sub-sessions as they are now, so
-/// one that exits later is hidden and one resumed comes back; the selected row stays until you move off it. On a
-/// sub-session without its own, `c` acts on its parent. A search or a filter that lists only matches shows every
+/// nothing (or hide them all: collapsing says that). Only `c` hides: one that goes done or exits later stays listed
+/// until the next `c`, which hides those first and keeps the step; one resumed comes back at once. The selected row
+/// stays until you move off it. On a sub-session with its own, `c` steps from what it inherits; on one without, it
+/// acts on its parent. A search or a filter that lists only matches shows every
 /// one, and says so.
 pub fn toggle_selected_collapse(app: &mut App) {
     if !app.collapse_applied() {
@@ -1006,8 +1041,24 @@ pub fn toggle_selected_collapse(app: &mut App) {
         return;
     };
     let from = fold_of(app, &parent, &listed);
-    let fold = next_fold(app, &parent, &listed, from);
     app.set_error(None);
+    // Sub-sessions that went done or exited since the last c wait for this one: it hides them and keeps the step.
+    if let Fold::Partly(level) = from {
+        let waiting = waiting_to_hide(app, &sessions, &parent, &listed);
+        if !waiting.is_empty() {
+            let count = waiting.len();
+            app.browse.fold_hidden.get_or_insert_default().extend(waiting);
+            let noun = if level == CollapseLevel::Exited {
+                "more exited sub-session"
+            } else {
+                "more exited or done sub-session"
+            };
+            let next = next_fold_hint(from, next_fold(app, &parent, &listed, from));
+            app.set_status(Some(format!("Hiding {} · {next}", plural(count, noun))));
+            return;
+        }
+    }
+    let fold = next_fold(app, &parent, &listed, from);
     match fold {
         Fold::Open => {
             // Expanding shows the whole tree again, sub-sessions' own collapses too; under an ancestor that hides some,
@@ -1036,6 +1087,17 @@ pub fn toggle_selected_collapse(app: &mut App) {
                 app.set_selected_id(Some(parent.clone()));
             }
         }
+    }
+    // What this step hides under the parent is what c has hidden there now.
+    if app.browse.fold_hidden.is_some() {
+        let below: HashSet<&str> = session_descendants(&parent, &listed)
+            .into_iter()
+            .map(|session| session.id.as_str())
+            .collect();
+        let hideable = app.partly_hideable_ids(&sessions, None);
+        let applied = app.browse.fold_hidden.get_or_insert_default();
+        applied.retain(|id| !below.contains(id.as_str()));
+        applied.extend(hideable.into_iter().filter(|id| below.contains(id.as_str())));
     }
     let hides = fold_hides(app, &parent, &listed, fold);
     let done = match fold {
@@ -2390,33 +2452,48 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_partly_collapsed_parent_follows_its_sub_sessions_as_they_change() {
-        let mut app = in_your_order();
-        app.data.repo_sessions = vec![
-            session("p", "Parent", SessionStatus::Running),
-            sub_session("a", "p", SessionStatus::Running, false),
-            sub_session("b", "p", SessionStatus::Exited, false),
-        ];
-        app.set_selected_id(Some("p".to_owned()));
-        handle_browse(&mut app, &text("c"));
-        assert_eq!(listed(&app), ["p", "a"]);
-        // b resumed comes back; a exiting is hidden.
-        app.data.repo_sessions[1].status = SessionStatus::Exited;
-        app.data.repo_sessions[2].status = SessionStatus::Running;
-        assert_eq!(listed(&app), ["p", "b"]);
-        // The row you are on stays until you move off it.
-        app.set_selected_id(Some("b".to_owned()));
-        app.data.repo_sessions[2].status = SessionStatus::Exited;
-        assert_eq!(listed(&app), ["p", "b"]);
-        app.set_selected_id(Some("p".to_owned()));
-        assert_eq!(listed(&app), ["p"]);
-        // Hiding them all, the parent reads as collapsed (▸, not an open ▾ over nothing), and c shows them at once.
-        let sessions = app.sessions();
-        let hidden = app.partly_collapsed_ids(&sessions);
-        assert!(app.shown_collapsed_ids(&sessions, &hidden).contains("p"));
-        handle_browse(&mut app, &text("c"));
-        assert_eq!(status(&app), "Showing all 2 sub-sessions · c collapses them all");
-        assert_eq!(listed(&app), ["p", "a", "b"]);
+    fn a_partly_collapsed_parent_brings_back_a_sub_session_that_comes_back() {
+        crate::app::modes::workspace_info::fake_daemon::local(async {
+            let mut app = in_your_order();
+            app.data.repo_sessions = vec![
+                session("p", "Parent", SessionStatus::Running),
+                sub_session("a", "p", SessionStatus::Running, false),
+                sub_session("b", "p", SessionStatus::Exited, false),
+            ];
+            app.data.sessions_loaded = true;
+            app.set_selected_id(Some("p".to_owned()));
+            let settle = |app: &mut App| crate::app::effects::run_effects(app);
+            settle(&mut app);
+            handle_browse(&mut app, &text("c"));
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "a"]);
+            // b resumed comes back at once; a exiting stays until the next c.
+            app.data.repo_sessions[1].status = SessionStatus::Exited;
+            app.data.repo_sessions[2].status = SessionStatus::Running;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "a", "b"]);
+            handle_browse(&mut app, &text("c"));
+            assert_eq!(status(&app), "Hiding 1 more exited sub-session · c collapses them all");
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "b"]);
+            // The row you are on stays until you move off it.
+            app.set_selected_id(Some("b".to_owned()));
+            app.data.repo_sessions[2].status = SessionStatus::Exited;
+            settle(&mut app);
+            handle_browse(&mut app, &text("c"));
+            assert_eq!(status(&app), "Hiding 1 more exited sub-session · c shows them all");
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "b"]);
+            app.set_selected_id(Some("p".to_owned()));
+            assert_eq!(listed(&app), ["p"]);
+            // Hiding them all, the parent reads as collapsed (▸, not an open ▾ over nothing), and c shows them at once.
+            let sessions = app.sessions();
+            let hidden = app.partly_collapsed_ids(&sessions);
+            assert!(app.shown_collapsed_ids(&sessions, &hidden).contains("p"));
+            handle_browse(&mut app, &text("c"));
+            assert_eq!(status(&app), "Showing all 2 sub-sessions · c collapses them all");
+            assert_eq!(listed(&app), ["p", "a", "b"]);
+        });
     }
 
     #[test]
@@ -2461,6 +2538,85 @@ pub(crate) mod tests {
         handle_browse(&mut app, &text("c"));
         assert_eq!(status(&app), "Showing all 4 sub-sessions · c hides the exited and done ones");
         assert!(app.browse.collapse_levels.is_empty());
+    }
+
+    #[test]
+    fn a_sub_session_that_goes_done_or_exits_after_c_stays_listed_until_the_next_c() {
+        crate::app::modes::workspace_info::fake_daemon::local(async {
+            let mut app = in_your_order();
+            app.data.repo_sessions = vec![
+                session("p", "Parent", SessionStatus::Running),
+                sub_session("a", "p", SessionStatus::Running, false),
+                sub_session("b", "p", SessionStatus::Running, false),
+                sub_session("done", "p", SessionStatus::Running, true),
+                session("l", "Lone", SessionStatus::Running),
+            ];
+            app.data.sessions_loaded = true;
+            app.set_selected_id(Some("p".to_owned()));
+            let settle = |app: &mut App| crate::app::effects::run_effects(app);
+            settle(&mut app);
+            handle_browse(&mut app, &text("c"));
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "a", "b", "l"]);
+            // Marked done, or exited, while you are elsewhere: still listed.
+            app.set_selected_id(Some("l".to_owned()));
+            app.data.repo_sessions[1].done_at = Some("2026-11-28T00:00:00.000Z".to_owned());
+            app.data.repo_sessions[2].status = SessionStatus::Exited;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "a", "b", "l"]);
+            // Going to one in sight leaves its parent's step alone.
+            app.reveal_session("a");
+            assert_eq!(app.browse.collapse_levels.get("p"), Some(&CollapseLevel::Done));
+            // The next c hides them and keeps the step.
+            app.set_selected_id(Some("p".to_owned()));
+            handle_browse(&mut app, &text("c"));
+            assert_eq!(
+                status(&app),
+                "Hiding 2 more exited or done sub-sessions · c shows them all"
+            );
+            assert_eq!(app.browse.collapse_levels.get("p"), Some(&CollapseLevel::Done));
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "l"]);
+            // One that comes back shows at once; going again, it waits for c.
+            app.data.repo_sessions[2].status = SessionStatus::Running;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "b", "l"]);
+            app.data.repo_sessions[2].status = SessionStatus::Exited;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "b", "l"]);
+            // With nothing waiting, c steps on.
+            handle_browse(&mut app, &text("c"));
+            handle_browse(&mut app, &text("c"));
+            assert_eq!(status(&app), "Showing all 3 sub-sessions · c hides the exited ones");
+        });
+    }
+
+    #[test]
+    fn what_a_parent_hides_in_one_view_stays_hidden_after_a_view_that_does_not_list_it() {
+        crate::app::modes::workspace_info::fake_daemon::local(async {
+            let mut app = in_your_order();
+            // A finished tree: listed in the all view only.
+            app.data.repo_sessions = vec![
+                session("p", "Parent", SessionStatus::Exited),
+                sub_session("gone", "p", SessionStatus::Exited, true),
+                session("l", "Lone", SessionStatus::Running),
+            ];
+            app.data.repo_sessions[0].done_at = Some("2026-11-27T00:00:00.000Z".to_owned());
+            app.browse.collapse_levels.insert("p".to_owned(), CollapseLevel::Exited);
+            app.data.sessions_loaded = true;
+            app.set_selected_id(Some("l".to_owned()));
+            let settle = |app: &mut App| crate::app::effects::run_effects(app);
+            settle(&mut app);
+            assert_eq!(listed(&app), ["l"]);
+            app.browse.session_filter = SessionFilter::All;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "l"]);
+            app.browse.session_filter = SessionFilter::Active;
+            settle(&mut app);
+            app.browse.session_filter = SessionFilter::All;
+            settle(&mut app);
+            assert_eq!(listed(&app), ["p", "l"]);
+        });
     }
 
     #[test]

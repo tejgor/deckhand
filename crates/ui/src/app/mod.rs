@@ -626,18 +626,38 @@ impl App {
     }
 
     /// Not in the TS: the sub-sessions the partly collapsed parents hide from `sessions` (the repository's, as
-    /// [`App::sessions`]), decided from how each is now; none where collapse is not applied. The selected session
-    /// stays until you move off it.
+    /// [`App::sessions`]): those `c` hid ([`state::BrowseState::fold_hidden`]) that still match; none where collapse
+    /// is not applied. The selected session stays until you move off it.
     pub fn partly_collapsed_ids(&self, sessions: &[SessionRecord]) -> HashSet<String> {
-        if !self.collapse_applied() || self.browse.collapse_levels.is_empty() {
+        if !self.collapse_applied() {
             return HashSet::new();
         }
-        let listed = filter_session_list(sessions, self.browse.session_filter, "", None);
-        partly_collapsed_hidden(
-            &listed,
-            &self.browse.collapse_levels,
-            self.browse.selected_id.as_deref(),
-        )
+        let mut hidden = self.partly_hideable_ids(sessions, self.browse.selected_id.as_deref());
+        if let Some(applied) = &self.browse.fold_hidden {
+            hidden.retain(|id| applied.contains(id));
+        }
+        hidden
+    }
+
+    /// Not in the TS: the sub-sessions the partly collapsed parents would hide now, `keep` aside, decided from how each
+    /// is now, in the list the collapse applies to (the view's, or the active view's under a filter that shows every
+    /// match).
+    pub fn partly_hideable_ids(&self, sessions: &[SessionRecord], keep: Option<&str>) -> HashSet<String> {
+        if self.browse.collapse_levels.is_empty() {
+            return HashSet::new();
+        }
+        partly_collapsed_hidden(&self.collapse_listing(sessions), &self.browse.collapse_levels, keep)
+    }
+
+    /// Not in the TS: the list the collapse applies to: the view's, or the active view's under a filter that shows
+    /// every match.
+    pub fn collapse_listing<'a>(&self, sessions: &'a [SessionRecord]) -> Vec<&'a SessionRecord> {
+        let filter = if self.collapses_in_filter() {
+            self.browse.session_filter
+        } else {
+            SessionFilter::Active
+        };
+        filter_session_list(sessions, filter, "", None)
     }
 
     /// Not in the TS: the parents the sidebar draws collapsed (`▸`): those collapsed whole, and those whose every
@@ -1285,8 +1305,11 @@ impl App {
         }
         self.browse.collapsed_session_ids.retain(|id| !ancestors.contains(id));
         // Not in the TS: the nearest ancestor with a level decides, so drop levels from the nearest up while the one
-        // deciding would hide the session.
-        for id in &ancestors {
+        // deciding would hide the session; unless `c` has not hidden it (or what it is under) yet, so it is in sight.
+        let out_of_sight = self.browse.fold_hidden.as_ref().is_none_or(|hidden| {
+            hidden.contains(session_id) || ancestors.iter().any(|id| hidden.contains(id))
+        });
+        for id in ancestors.iter().filter(|_| out_of_sight) {
             match self.browse.collapse_levels.get(id) {
                 Some(level) if collapse_hides(target, *level) => {
                     self.browse.collapse_levels.shift_remove(id);
