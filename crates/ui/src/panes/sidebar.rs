@@ -32,6 +32,10 @@ pub const DETAIL_ROWS: usize = 10;
 /// TS: sidebar.tsx DETAIL_MIN_SIDEBAR_ROWS: a long list keeps rows for the details only in a sidebar this tall.
 pub const DETAIL_MIN_SIDEBAR_ROWS: usize = 21;
 
+/// Not in the TS: the percentage of listed sessions whose details fit the rows a scrolling list keeps for them; the
+/// rest take theirs from the list while selected.
+pub const DETAIL_SHARE: usize = 85;
+
 /// TS: sidebar.tsx SidebarProps `filterMenu`: the open filter menu (f), its highlighted filter and row counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilterMenu {
@@ -93,6 +97,27 @@ pub fn visible_range(count: usize, selected_index: usize, available_rows: usize)
     let max_start = count.saturating_sub(available_rows);
     let start = selected_index.saturating_sub(half).min(max_start);
     start..start + available_rows
+}
+
+/// Not in the TS: the window of a scrolling list in `rows` rows (its "more" lines included) when the selected session's
+/// details take rows from it: it starts at `start` (where it started without them), so the rows go from its bottom,
+/// and starts later only as far as keeps `selected` in view.
+fn borrowed_window(count: usize, selected: usize, start: usize, rows: usize) -> std::ops::Range<usize> {
+    if count <= rows {
+        return 0..count;
+    }
+    if rows < 5 {
+        return visible_range(count, selected, rows);
+    }
+    let end_for = |start: usize| {
+        let room = rows - usize::from(start > 0);
+        if start + room >= count { count } else { start + room - 1 }
+    };
+    let mut start = start.min(selected);
+    while selected >= end_for(start) {
+        start += 1;
+    }
+    start..end_for(start)
 }
 
 /// Not in the TS: one line of the list: a section's header (with how many sessions it lists), the line naming the
@@ -407,41 +432,49 @@ pub fn sidebar_layout(props: &SidebarProps<'_>, width: usize, height: usize) -> 
             .and_then(|plans| plans.get(&session.id).copied())
             .unwrap_or(0)
     };
-    // As many rows as the largest details block of any listed session needs (at most DETAIL_ROWS), so the list keeps
-    // its size while the selection moves; sessions with less leave the rest blank.
+    // As many rows as the details of most listed sessions need (`DETAIL_SHARE` of them, at most DETAIL_ROWS), so the
+    // list keeps its size while the selection moves. A selected session with more takes the rows it needs from the
+    // bottom of the list (the list moves only then); one with less leaves the rest blank.
     let parents = if props.sectioned {
         section_parents(sessions, all_sessions, props.filter)
     } else {
         Vec::new()
     };
     let lines = list_lines(sessions, props.sectioned, props.folded_exited, &parents);
-    let detail_rows = if lines.len() + DETAIL_ROWS > rows_for_sessions && rows_for_sessions >= DETAIL_MIN_SIDEBAR_ROWS {
-        sessions
-            .iter()
-            .map(|session| {
-                let task = task_for(session);
-                let messages = messages_for(session);
-                session_details_with_parent(
-                    Some(session),
-                    all_sessions,
-                    content_width,
-                    DETAIL_ROWS,
-                    props.now,
-                    props.installed_versions,
-                    task.as_ref(),
-                    messages.as_ref(),
-                    plans_for(session),
-                )
-                .len()
-            })
-            .max()
-            .unwrap_or(0)
-    } else {
-        0
+    let details_need = |session: &SessionRecord| {
+        let task = task_for(session);
+        let messages = messages_for(session);
+        session_details_with_parent(
+            Some(session),
+            all_sessions,
+            content_width,
+            DETAIL_ROWS,
+            props.now,
+            props.installed_versions,
+            task.as_ref(),
+            messages.as_ref(),
+            plans_for(session),
+        )
+        .len()
     };
+    let (detail_rows, selected_need) =
+        if lines.len() + DETAIL_ROWS > rows_for_sessions && rows_for_sessions >= DETAIL_MIN_SIDEBAR_ROWS {
+            let mut needs: Vec<usize> = sessions.iter().map(|session| details_need(session)).collect();
+            needs.sort_unstable();
+            (
+                needs
+                    .get((needs.len() * DETAIL_SHARE / 100).min(needs.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(0),
+                selected.map_or(0, details_need),
+            )
+        } else {
+            (0, 0)
+        };
     // A list that scrolls gets a line above and below it saying how many sessions are out of view (and how many of
     // those need you), each only while some are: at the top of the list the rows take the line above's place, at the
-    // bottom the line below's, so the list and the "more" lines always fill the same rows.
+    // bottom the line below's, so the list and the "more" lines fill the same rows (fewer only while the selected
+    // session's details take some, below).
     let free_rows = rows_for_sessions.saturating_sub(detail_rows);
     let scrolls = lines.len() > free_rows && free_rows >= 5;
     let selected_line = lines
@@ -459,6 +492,16 @@ pub fn sidebar_layout(props: &SidebarProps<'_>, width: usize, height: usize) -> 
         }
     } else {
         visible_range(lines.len(), selected_line, free_rows)
+    };
+    // The rows the list and its "more" lines may take while the selected session's details get all they need.
+    let list_room = rows_for_sessions.saturating_sub(selected_need);
+    let used = |range: &std::ops::Range<usize>| {
+        range.len() + usize::from(range.start > 0) + usize::from(range.end < lines.len())
+    };
+    let range = if used(&range) > list_room {
+        borrowed_window(lines.len(), selected_line, range.start, list_room)
+    } else {
+        range
     };
     let more_above = range.start > 0;
     let more_below = range.end < lines.len();
@@ -1296,11 +1339,13 @@ mod tests {
     }
 
     #[test]
-    fn a_scrolling_list_keeps_the_same_rows_whichever_session_is_selected() {
+    fn a_scrolling_list_keeps_its_rows_except_for_a_session_with_taller_details() {
         let list = many(40);
         let sessions = refs(&list);
+        // A few sessions have a task, so their details take a row more than the others'.
+        let with_tasks = ["s5", "s20", "s21", "s38", "s39"];
         let task_of = |entry: &SessionRecord| {
-            (entry.id == "s21").then(|| DetailTask {
+            with_tasks.contains(&entry.id.as_str()).then(|| DetailTask {
                 title: "Fix the footer".to_owned(),
                 done: false,
                 steps: None,
@@ -1311,23 +1356,82 @@ mod tests {
             props.task_of = Some(&task_of);
             render(&props, 34, 24)
         };
-        let with_task = render_with("s21");
-        let without = render_with("s20");
-        let shape = |lines: &[String]| {
-            (
-                lines.iter().filter(|line| is_list_row(line)).count(),
-                lines.iter().position(|line| line.contains("↓ ")),
-            )
-        };
-        assert_eq!(shape(&without), shape(&with_task));
-        // The details sit at the bottom, as under a list that fits: the session with a task shows it, the other
-        // leaves a blank row between the "more" line and its rule.
-        let last_detail = |lines: &[String]| lines[lines.len() - 2].clone();
-        assert!(last_detail(&with_task).contains("◆ Fix the footer"), "{with_task:#?}");
-        assert!(last_detail(&without).contains("main checkout"), "{without:#?}");
-        assert!(!without.iter().any(|line| line.contains('◆')));
         let rule = |lines: &[String]| lines.iter().position(|line| line.starts_with("│ ──────"));
-        assert_eq!(rule(&without), rule(&with_task).map(|rule| rule + 1));
+        let blank_above_rule = |lines: &[String]| lines[rule(lines).unwrap_or(0) - 1].trim_matches(['│', ' ']).is_empty();
+        let typical = rule(&render_with("s0"));
+        // Moving through the sessions without a task neither moves the details nor leaves a blank row above them.
+        for index in (0..40).filter(|index| !with_tasks.contains(&format!("s{index}").as_str())) {
+            let lines = render_with(&format!("s{index}"));
+            assert_eq!(rule(&lines), typical, "s{index}: {lines:#?}");
+            assert!(!blank_above_rule(&lines), "s{index}: {lines:#?}");
+        }
+        // One with a task shows all its details: they take a row from the bottom of the list, which starts where it
+        // would without the task.
+        let plain = render(&props(&sessions, "s21", SessionFilter::All), 34, 24);
+        let with_task = render_with("s21");
+        assert_eq!(rule(&with_task), typical.map(|rule| rule - 1), "{with_task:#?}");
+        assert_eq!(with_task[2..5], plain[2..5], "the list starts in the same place");
+        assert!(with_task.iter().any(|line| line.contains("› 22 ● session number 21")), "{with_task:#?}");
+        assert!(with_task[with_task.len() - 2].contains("◆ Fix the footer"), "{with_task:#?}");
+        assert!(!blank_above_rule(&with_task), "{with_task:#?}");
+        // At the bottom of the list, likewise, and the selection stays in view.
+        let last = render_with("s39");
+        assert_eq!(rule(&last), typical.map(|rule| rule - 1), "{last:#?}");
+        assert!(last.iter().any(|line| line.contains("› 40 ● session number 39")), "{last:#?}");
+        assert!(!last.iter().any(|line| line.contains('↓')), "{last:#?}");
+        assert!(last[last.len() - 2].contains("◆ Fix the footer"), "{last:#?}");
+    }
+
+    #[test]
+    fn a_scrolling_list_where_many_sessions_have_taller_details_keeps_rows_for_them() {
+        let list = many(40);
+        let sessions = refs(&list);
+        // A quarter of the sessions have a task: more than the share the kept rows leave out, so they are kept for.
+        let task_of = |entry: &SessionRecord| {
+            entry.id[1..].parse::<usize>().is_ok_and(|index| index % 4 == 0).then(|| DetailTask {
+                title: "Fix the footer".to_owned(),
+                done: false,
+                steps: None,
+            })
+        };
+        let render_with = |selected: usize| {
+            let id = format!("s{selected}");
+            let mut props = props(&sessions, &id, SessionFilter::All);
+            props.task_of = Some(&task_of);
+            render(&props, 34, 24)
+        };
+        let rule = |lines: &[String]| lines.iter().position(|line| line.starts_with("│ ──────")).unwrap_or(0);
+        // The last row of the list: the "↓" line, or the last session at the bottom of the list.
+        let list_end = |lines: &[String]| {
+            lines
+                .iter()
+                .rposition(|line| is_list_row(line) || line.contains("↓ "))
+                .unwrap_or(0)
+        };
+        let first = list_end(&render_with(0));
+        for index in 0..40 {
+            let lines = render_with(index);
+            assert_eq!(list_end(&lines), first, "s{index}: {lines:#?}");
+            // A session with a task shows it; one without leaves a blank row between the list and its details.
+            if index % 4 == 0 {
+                assert_eq!(rule(&lines), first + 1, "s{index}: {lines:#?}");
+                assert!(lines[lines.len() - 2].contains("◆ Fix the footer"), "s{index}: {lines:#?}");
+            } else {
+                assert_eq!(rule(&lines), first + 2, "s{index}: {lines:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn borrowed_window_takes_rows_from_the_bottom_and_keeps_the_selection_in_view() {
+        // 40 lines, 15 rows from 13: 13..27 under "↑" and over "↓"; 12 rows end it earlier.
+        assert_eq!(borrowed_window(40, 20, 13, 12), 13..23);
+        // A selection the shorter window would leave out moves its start on just enough.
+        assert_eq!(borrowed_window(40, 25, 13, 12), 16..26);
+        // At the end of the list no "↓" line is needed.
+        assert_eq!(borrowed_window(40, 39, 26, 12), 29..40);
+        // A list that fits shows everything.
+        assert_eq!(borrowed_window(10, 3, 0, 12), 0..10);
     }
 
     #[test]
