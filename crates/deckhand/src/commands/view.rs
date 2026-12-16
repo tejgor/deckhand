@@ -383,6 +383,10 @@ pub fn sent(result: &SendMessageResult, target: &SessionRecord, wait: Option<u64
     };
     let Some(outcome) = &result.outcome else {
         let state = match message.status {
+            MessageStatus::Held if message.now == Some(true) => format!(
+                "queued for \"{title}\": it is typed in while it works (if its agent reports turns) or once it is \
+                 idle, never into a question or over unsent text"
+            ),
             MessageStatus::Held => {
                 format!("queued for \"{title}\": it is typed in once that session is idle at its input")
             }

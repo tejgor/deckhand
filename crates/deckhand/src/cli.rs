@@ -87,7 +87,8 @@ Deckhand actions, for the agents in its sessions (and for you):
   ls [--all]                   List this session's tree, who it can message (by hand, --all: the checkout's)
   task list|add|done|reopen|move  List, add, tick or move the repository's tasks
   note add <item>              Add a step to this session's note
-  send <id> <message> [--wait] Send a message to a session, typed in once it is idle (--wait: print its reply)
+  send <id> <message> [--wait] Send a message to a session, typed in once it is idle (--wait: print its reply;
+                               --now: while it works)
   reply <id> <answer>          Answer a message sent to this session
   kill <id>, remove <id>       End, or remove, a session (from inside one: only sessions under it)
   guide                        Print the guide to these commands for agents

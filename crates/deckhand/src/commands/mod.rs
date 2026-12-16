@@ -611,7 +611,7 @@ impl Cx {
         let target = find_session(&args.to, &sessions)?.clone();
         let result = self
             .client
-            .send_message(&target.id, text, args.wait, self.caller.clone())
+            .send_message(&target.id, text, args.wait, args.now, self.caller.clone())
             .await?;
         if let Some(outcome) = &result.outcome {
             let code = wait_exit_status(outcome.kind);

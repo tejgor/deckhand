@@ -128,6 +128,7 @@ fn send(to: &str, text: &str, from: Option<&str>, wait: Option<i64>) -> SendMess
         text: Some(text.to_owned()),
         wait: wait.map(|_| true),
         timeout_ms: wait,
+        now: None,
         caller: from.map(caller),
     }
 }
@@ -212,6 +213,7 @@ fn record(id: &str, from: Option<&str>, to: &str, status: MessageStatus) -> Mess
         text: "hi".into(),
         text_truncated: None,
         wants_answer: None,
+        now: None,
         in_reply_to: None,
         replies: None,
         status,
@@ -1426,5 +1428,208 @@ fn a_numbered_prompt_echoed_above_the_input_is_no_menu() {
         b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
         daemon.pump_messages("b");
         assert!(fake.delivered().await.ends_with("\nPlan approved"));
+    });
+}
+
+/// `send --now`.
+fn now(request: SendMessage) -> SendMessage {
+    SendMessage {
+        now: Some(true),
+        ..request
+    }
+}
+
+/// Typed in while `b` works: its paste, a screen drawn after it showing the input, then the Enter. The pasted text.
+async fn delivered_mid_turn(daemon: &Daemon, b: &WorkerRuntime, fake: &mut Fake) -> String {
+    let pasted = fake.typed().await;
+    daemon.messages_on_screen("b", b);
+    assert_eq!(fake.typed().await, "\r");
+    pasted
+        .strip_prefix("\x1b[200~")
+        .and_then(|text| text.strip_suffix("\x1b[201~"))
+        .unwrap_or_else(|| panic!("one bracketed paste: {pasted:?}"))
+        .to_owned()
+}
+
+/// Session `b` works on a turn you started (signals), and is shown busy.
+async fn working_turn(daemon: &Daemon, b: &WorkerRuntime) {
+    b.inbox.signals.set(true);
+    hook(daemon, "b", json!({"hook_event_name": "UserPromptSubmit"})).await;
+    daemon.patch_session("b", |session| session.agent_status = Some(AgentActivityStatus::Active));
+}
+
+#[test]
+fn a_now_message_is_typed_into_a_turn_ahead_of_those_waiting_for_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (b, mut fake) = running(&daemon, "b", "Token storage", None).await;
+        working_turn(&daemon, &b).await;
+        let later = send_ok(&daemon, send("b", "Later", None, None)).await.message.id;
+        fake.nothing_typed().await;
+        // Typed in at once, though the screen keeps changing, ahead of the one sent first.
+        b.inbox.screen_at.set(Some(Instant::now()));
+        let steer = send_ok(&daemon, now(send("b", "Stop: the API changed", None, None)))
+            .await
+            .message;
+        assert_eq!(steer.now, Some(true));
+        assert!(delivered_mid_turn(&daemon, &b, &mut fake).await.ends_with("\nStop: the API changed"));
+        assert_eq!(status_of(&daemon, &steer.id), MessageStatus::Delivered);
+        assert_eq!(kind_of(&daemon, &later), Some(HeldReasonKind::Working));
+        // The agent submits it as the turn after (it had not read it): the other waits for that one too.
+        hook(&daemon, "b", json!({"hook_event_name": "Stop"})).await;
+        daemon.patch_session("b", |session| session.agent_status = Some(AgentActivityStatus::Idle));
+        hook(&daemon, "b", json!({"hook_event_name": "UserPromptSubmit"})).await;
+        fake.nothing_typed().await;
+        assert_eq!(status_of(&daemon, &later), MessageStatus::Held);
+        hook(&daemon, "b", json!({"hook_event_name": "Stop"})).await;
+        assert!(fake.delivered().await.ends_with("\nLater"));
+    });
+}
+
+#[test]
+fn a_now_message_read_in_its_turn_ends_the_wait_once_no_turn_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        daemon.messages.borrow_mut().turn_start_wait = Duration::from_millis(200);
+        let (_a, _) = running(&daemon, "a", "Login UI", None).await;
+        let (b, mut fake) = running(&daemon, "b", "Token storage", Some("a")).await;
+        working_turn(&daemon, &b).await;
+        let waited = waiting(&daemon, now(send("b", "Use the keychain", Some("a"), Some(60_000))));
+        delivered_mid_turn(&daemon, &b, &mut fake).await;
+        // Its turn ends and none follows: it was read in that one, and nothing stalls.
+        hook(&daemon, "b", json!({"hook_event_name": "Stop"})).await;
+        daemon.patch_session("b", |session| session.agent_status = Some(AgentActivityStatus::Idle));
+        let result = waited.await.unwrap();
+        assert_eq!(result.outcome.unwrap().kind, WaitOutcomeKind::Ended);
+        assert_eq!(result.message.note, None);
+        send_ok(&daemon, send("b", "Next", Some("a"), None)).await;
+        assert!(fake.delivered().await.ends_with("\nNext"));
+    });
+}
+
+#[test]
+fn a_now_message_submitted_as_the_next_turn_is_answered_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (_a, _) = running(&daemon, "a", "Login UI", None).await;
+        let (b, mut fake) = running(&daemon, "b", "Token storage", Some("a")).await;
+        working_turn(&daemon, &b).await;
+        let waited = waiting(&daemon, now(send("b", "Which store?", Some("a"), Some(60_000))));
+        delivered_mid_turn(&daemon, &b, &mut fake).await;
+        let id = daemon.messages.borrow().messages[0].id.clone();
+        // The turn it was typed into ends without a reply: the wait goes on into the next turn, which answers.
+        hook(&daemon, "b", json!({"hook_event_name": "Stop"})).await;
+        hook(&daemon, "b", json!({"hook_event_name": "UserPromptSubmit"})).await;
+        daemon
+            .handle_reply_message(&reply(&id, "The keychain", "b"))
+            .await
+            .unwrap();
+        let outcome = waited.await.unwrap().outcome.unwrap();
+        assert_eq!(outcome.kind, WaitOutcomeKind::Replied);
+    });
+}
+
+#[test]
+fn a_now_message_waits_as_any_without_signals_and_never_goes_into_a_question_or_over_your_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (b, mut fake) = running(&daemon, "b", "Token storage", None).await;
+        // No turn signals: a busy screen can't be told from a dialog about to show.
+        daemon.patch_session("b", |session| session.agent_status = Some(AgentActivityStatus::Active));
+        let id = send_ok(&daemon, now(send("b", "Stop", None, None))).await.message.id;
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &id), Some(HeldReasonKind::Working));
+        // A question or permission.
+        b.inbox.signals.set(true);
+        set_attention(&daemon, "b", AttentionState::NeedsInput);
+        daemon.pump_messages("b");
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &id), Some(HeldReasonKind::Question));
+        // Text you have not sent.
+        set_attention(&daemon, "b", AttentionState::Working);
+        daemon.messages_on_input("b", "half a sente");
+        b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
+        daemon.pump_messages("b");
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &id), Some(HeldReasonKind::UnsentText));
+        daemon.messages_on_input("b", "\x15");
+        b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
+        daemon.pump_messages("b");
+        assert!(delivered_mid_turn(&daemon, &b, &mut fake).await.ends_with("\nStop"));
+    });
+}
+
+#[test]
+fn a_now_message_is_not_submitted_when_a_question_shows_before_its_enter() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (_a, _) = running(&daemon, "a", "Login UI", None).await;
+        let (b, mut fake) = running(&daemon, "b", "Token storage", Some("a")).await;
+        working_turn(&daemon, &b).await;
+        let waited = waiting(&daemon, now(send("b", "Stop", Some("a"), Some(60_000))));
+        assert!(fake.typed().await.starts_with("\x1b[200~"));
+        // A permission prompt shows after the paste, before its hook: an Enter would answer it.
+        *b.screen.borrow_mut() = Some("Do you want to proceed?\n❯ 1. Yes\n  2. No".into());
+        daemon.messages_on_screen("b", &b);
+        fake.nothing_typed().await;
+        let result = waited.await.unwrap();
+        assert_eq!(result.outcome.unwrap().kind, WaitOutcomeKind::NotStarted);
+        assert!(result.message.note.unwrap_or_default().starts_with("Typed while it worked"));
+        // It may still be in the input: nothing is typed onto it, even once the agent works again, until you press
+        // Enter in the session.
+        *b.screen.borrow_mut() = Some("╭───╮\n│ > │\n╰───╯".into());
+        hook(&daemon, "b", json!({"hook_event_name": "PostToolUse"})).await;
+        let next = send_ok(&daemon, now(send("b", "Next", Some("a"), None))).await.message.id;
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &next), Some(HeldReasonKind::Stalled));
+        daemon.messages_on_input("b", "\r");
+        b.inbox.typed_at.set(Some(Instant::now() - TYPING_QUIET));
+        daemon.pump_messages("b");
+        assert!(delivered_mid_turn(&daemon, &b, &mut fake).await.ends_with("\nNext"));
+    });
+}
+
+#[test]
+fn without_a_screen_showing_it_at_the_input_a_now_message_is_not_submitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (b, mut fake) = running(&daemon, "b", "Token storage", None).await;
+        working_turn(&daemon, &b).await;
+        let id = send_ok(&daemon, now(send("b", "Stop", None, None))).await.message.id;
+        assert!(fake.typed().await.starts_with("\x1b[200~"));
+        // No screen is drawn after the paste: no Enter.
+        tokio::time::sleep(SCREEN_AFTER_PASTE).await;
+        fake.nothing_typed().await;
+        assert!(daemon.message(&id).unwrap().note.unwrap_or_default().starts_with("Typed while it worked"));
+    });
+}
+
+#[test]
+fn a_message_overtaken_by_a_now_one_no_longer_says_why_it_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = Home::set(dir.path());
+    local(async {
+        let daemon = daemon_in(dir.path());
+        let (_b, mut fake) = running(&daemon, "b", "Token storage", None).await;
+        // No signals: both wait for the turn to end, and only the next one, the `--now` one, says why.
+        daemon.patch_session("b", |session| session.agent_status = Some(AgentActivityStatus::Active));
+        let later = send_ok(&daemon, send("b", "Later", None, None)).await.message.id;
+        assert_eq!(kind_of(&daemon, &later), Some(HeldReasonKind::Working));
+        let steer = send_ok(&daemon, now(send("b", "Stop", None, None))).await.message.id;
+        fake.nothing_typed().await;
+        assert_eq!(kind_of(&daemon, &steer), Some(HeldReasonKind::Working));
+        assert_eq!(kind_of(&daemon, &later), None);
     });
 }

@@ -946,12 +946,13 @@ impl LiveClient {
 
     /// Not in the TS: queues `text` for session `session_id` (`deckhand send`), as `caller` when there is one. With
     /// `wait`, answered once the first reply comes or the wait ends otherwise (`timeout_ms`; the daemon's default
-    /// is 9 minutes).
+    /// is 9 minutes). `now`: typed in while the session works on a turn (`send --now`), not once it is idle.
     pub fn send_message(
         &self,
         session_id: &str,
         text: &str,
         wait: Option<u64>,
+        now: bool,
         caller: Option<AgentCaller>,
     ) -> Reply<SendMessageResult> {
         self.request(Request::SendMessage(SendMessage {
@@ -960,6 +961,7 @@ impl LiveClient {
             text: Some(text.to_owned()),
             wait: wait.map(|_| true),
             timeout_ms: wait.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+            now: now.then_some(true),
             caller,
         }))
     }
@@ -1649,8 +1651,8 @@ mod tests {
                 launch_id: "l1".into(),
                 token: "t1".into(),
             };
-            drop(client.send_message("s2", "Which store?", Some(60_000), Some(caller.clone())));
-            drop(client.send_message("s2", "FYI", None, None));
+            drop(client.send_message("s2", "Which store?", Some(60_000), false, Some(caller.clone())));
+            drop(client.send_message("s2", "FYI", None, true, None));
             drop(client.reply_message("7a3f", "Keychain", Some(caller)));
             drop(client.cancel_message("7a3f", None));
             drop(client.list_messages("/r"));
@@ -1666,7 +1668,7 @@ mod tests {
             );
             assert_eq!(
                 without_id(daemon.next().await.unwrap()),
-                json!({"type": "send-message", "sessionId": "s2", "text": "FYI"})
+                json!({"type": "send-message", "sessionId": "s2", "text": "FYI", "now": true})
             );
             assert_eq!(
                 without_id(daemon.next().await.unwrap()),

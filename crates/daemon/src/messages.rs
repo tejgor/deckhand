@@ -21,6 +21,14 @@
 //! typed again blindly. Without signals the screen's activity stands in: active starts the turn, idle ends it, and
 //! no activity within the wait lets the queue go on.
 //!
+//! **Now** (`send --now`): to an agent that reports turn signals and works on a turn, the message is typed in at once,
+//! for the agent to read in that turn (Claude and Codex take input while they work); it goes ahead of messages
+//! waiting for idle. Every other hold stands (a question, permission or menu, a draft, your text), the screen need not
+//! settle (a working screen never does), and Enter is pressed only if nothing asks for an answer meanwhile. It joins
+//! the turn rather than starting one, so no turn start is checked; once that turn ends, the agent may submit what it
+//! did not read as the next turn, which then answers it, and if none starts within [`TURN_START_WAIT`], the turn that
+//! ended did. Without signals, or while the target is idle, it goes as any message.
+//!
 //! **Waiting** (`send --wait`): the request is answered with the first reply, which is then not typed into the
 //! sender. It is answered early when the target waits on a question or permission, ends the message's turn without
 //! replying (signals only), exits, or did not start a turn; on its timeout too. Replies after that are queued to the
@@ -59,7 +67,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::daemon::Daemon;
-use crate::hooks::{DRAFT_SETTLE, agent_input, paste, shows_agent_prompt};
+use crate::hooks::{DRAFT_SETTLE, agent_input, paste, shows_agent_input, shows_agent_prompt};
 use crate::launch::WorkerRuntime;
 use crate::server::{ClientHandle, ClientSubscription, send_message};
 
@@ -98,6 +106,10 @@ pub const HOLD_RECHECK: Duration = Duration::from_secs(60);
 
 /// Between the paste and the Enter that submits it (an Enter inside the paste would only add a line).
 pub const SUBMIT_AFTER_PASTE: Duration = Duration::from_millis(150);
+
+/// Typed in while the agent works (`send --now`): how long after the paste its screen may take to show it at the
+/// input; with no screen update by then, Enter is not pressed.
+pub const SCREEN_AFTER_PASTE: Duration = Duration::from_secs(2);
 
 /// How much of a message's text is kept once it has left the queue (UTF-16 units).
 pub const KEPT_TEXT_UNITS: usize = 2000;
@@ -177,26 +189,47 @@ pub struct Inbox {
     pub screen_at: Cell<Option<Instant>>,
     /// A message is being typed (between its paste and its Enter).
     pub delivering: Cell<bool>,
+    /// A message typed in while the agent worked was not submitted (it asked something first): it may be in the
+    /// input, so the queue waits until you press Enter (or clear the input) in the session.
+    pub unsubmitted: Cell<bool>,
     /// The turn the last delivered message starts, until it ends.
     pub turn: RefCell<Option<MessageTurn>>,
     /// Looks at the queue again once a typing pause or a screen settle has passed.
     pub retry: RefCell<Option<Timer>>,
 }
 
-/// The turn a delivered message starts.
+/// The turn a delivered message starts, or (`send --now`) one that messages were typed into.
 pub struct MessageTurn {
-    pub message_id: String,
+    /// The messages this turn answers: the one whose Enter started it, or, for a `follow_up`, those typed into the
+    /// turn before. Empty for a turn you started that messages were typed into. A waiting sender of one learns when
+    /// it ends.
+    pub message_ids: Vec<String>,
+    /// Messages typed into it while it ran (`send --now`): the agent reads them in it, or in the turn right after.
+    pub steered: Vec<String>,
     pub started: bool,
     /// No turn started after the Enter (signals): the queue stops until one does or you press Enter.
     pub stalled: bool,
+    /// The turn after one that messages were typed into, which may never start (the agent read them in the turn
+    /// before): no turn within [`TURN_START_WAIT`] ends it, and stops nothing.
+    pub follow_up: bool,
     /// [`TURN_START_WAIT`] after the Enter.
     pub timer: Option<Timer>,
+}
+
+impl MessageTurn {
+    /// The first of the messages it answers: what its [`TURN_START_WAIT`] timer is for.
+    fn first(&self) -> Option<&str> {
+        self.message_ids.first().map(String::as_str)
+    }
 }
 
 /// Whether a target's queue can move.
 #[derive(Debug, PartialEq, Eq)]
 enum Hold {
-    Ready,
+    /// The next message can be typed in; `mid_turn`: while the target works on a turn (`send --now`).
+    Ready {
+        mid_turn: bool,
+    },
     /// Held: why (`None`: a short wait, a typing pause or a screen settling, that keeps the reason shown), and when to
     /// look again at the latest (an event, activity, a signal, Enter, running, may look sooner).
     Held {
@@ -636,6 +669,7 @@ impl Daemon {
             text,
             text_truncated: None,
             wants_answer: None,
+            now: None,
             in_reply_to: None,
             replies: None,
             status: MessageStatus::Held,
@@ -688,6 +722,9 @@ impl Daemon {
         let mut message = self.new_message(MessageKind::Message, caller.as_deref(), Some(&target), text);
         if wait {
             message.wants_answer = Some(true);
+        }
+        if request.now == Some(true) {
+            message.now = Some(true);
         }
         let id = message.id.clone();
         self.messages.borrow_mut().messages.push(message.clone());
@@ -926,15 +963,19 @@ impl Daemon {
             .collect())
     }
 
-    /// The held messages to `target`, in queue order.
+    /// The held messages to `target`, in queue order: those sent with `--now` first, then the others, each in the
+    /// order sent.
     fn held_to(&self, target: &str) -> Vec<MessageRecord> {
-        self.messages
+        let mut held: Vec<MessageRecord> = self
+            .messages
             .borrow()
             .messages
             .iter()
             .filter(|message| message.status == MessageStatus::Held && message.to_session_id.as_deref() == Some(target))
             .cloned()
-            .collect()
+            .collect();
+        held.sort_by_key(|message| message.now != Some(true));
+        held
     }
 
     /// Whether `target`'s queue can move now, its next message being `next`. Past [`UNSENT_LIMIT`], the guard
@@ -956,21 +997,34 @@ impl Daemon {
         if inbox.delivering.get() {
             return Hold::short(HOLD_RECHECK);
         }
+        if inbox.unsubmitted.get() {
+            return Hold::held(HeldReasonKind::Stalled);
+        }
+        // `send --now`, to an agent that reports turn signals and works on a turn of this launch: typed in now, for it
+        // to read in that turn. Without signals a working screen can't be told from a dialog about to show.
+        let mid_turn = next.now == Some(true)
+            && inbox.signals.get()
+            && session
+                .attention
+                .as_ref()
+                .is_some_and(|attention| attention.state == AttentionState::Working && attention.carried.is_none());
         if let Some(turn) = inbox.turn.borrow().as_ref() {
-            return match (turn.stalled, turn.started) {
-                (true, _) => Hold::held(HeldReasonKind::Stalled),
-                (false, true) => Hold::held(HeldReasonKind::Working),
+            match (turn.stalled, turn.started) {
+                (true, _) => return Hold::held(HeldReasonKind::Stalled),
+                (false, true) if !mid_turn => return Hold::held(HeldReasonKind::Working),
+                (false, true) => {}
                 // Typed, its turn about to start: a moment.
-                (false, false) => Hold::short(HOLD_RECHECK),
-            };
+                (false, false) => return Hold::short(HOLD_RECHECK),
+            }
         }
         match session.attention.as_ref().map(|attention| attention.state) {
             Some(AttentionState::NeedsInput) => return Hold::held(HeldReasonKind::Question),
-            Some(AttentionState::Working) => return Hold::held(HeldReasonKind::Working),
+            Some(AttentionState::Working) if !mid_turn => return Hold::held(HeldReasonKind::Working),
             _ => {}
         }
         match session.agent_status {
             Some(AgentActivityStatus::Idle) => {}
+            Some(AgentActivityStatus::Active) if mid_turn => {}
             Some(AgentActivityStatus::Active) => return Hold::held(HeldReasonKind::Working),
             _ => return Hold::held(HeldReasonKind::Starting),
         }
@@ -1043,15 +1097,17 @@ impl Daemon {
         if shows_agent_prompt(&screen) {
             return Hold::held(HeldReasonKind::Menu);
         }
-        if let Some(left) = inbox
-            .screen_at
-            .get()
-            .and_then(|at| DRAFT_SETTLE.checked_sub(at.elapsed()))
-            .filter(|left| !left.is_zero())
+        // A working screen never settles.
+        if !mid_turn
+            && let Some(left) = inbox
+                .screen_at
+                .get()
+                .and_then(|at| DRAFT_SETTLE.checked_sub(at.elapsed()))
+                .filter(|left| !left.is_zero())
         {
             return Hold::short(left);
         }
-        Hold::Ready
+        Hold::Ready { mid_turn }
     }
 
     /// Delivers `target`'s next held message if it is idle at its input, or says why it waits and looks again later.
@@ -1060,9 +1116,9 @@ impl Daemon {
             return;
         };
         match self.delivery_hold(target, &next) {
-            Hold::Ready => {
+            Hold::Ready { mid_turn } => {
                 if let Some(worker) = self.worker(target) {
-                    self.deliver(target, &worker, next);
+                    self.deliver(target, &worker, next, mid_turn);
                 }
             }
             Hold::Held { reason, recheck } => {
@@ -1076,6 +1132,26 @@ impl Daemon {
 
     /// Sets why `next` (held for `target`) waits; tells the UIs when it changed, and logs it when its kind did.
     fn say_why_held(&self, target: &str, next: &MessageRecord, reason: HeldReason) {
+        // One sent with `--now` may have gone ahead of the one that said why before: only the next one says it.
+        let overtaken: Vec<MessageRecord> = {
+            let mut state = self.messages.borrow_mut();
+            state
+                .messages
+                .iter_mut()
+                .filter(|message| {
+                    message.id != next.id
+                        && message.held_reason.is_some()
+                        && message.to_session_id.as_deref() == Some(target)
+                })
+                .map(|message| {
+                    message.held_reason = None;
+                    message.clone()
+                })
+                .collect()
+        };
+        if !overtaken.is_empty() {
+            self.broadcast_messages(&overtaken);
+        }
         if next.held_reason.as_ref() == Some(&reason) {
             return;
         }
@@ -1111,16 +1187,28 @@ impl Daemon {
         *worker.inbox.retry.borrow_mut() = Some(timer);
     }
 
-    /// Types `message` into `target` as one bracketed paste under its header, then Enter.
-    fn deliver(&self, target: &str, worker: &Rc<WorkerRuntime>, message: MessageRecord) {
+    /// Types `message` into `target` as one bracketed paste under its header, then Enter. `mid_turn` (`send --now`):
+    /// while it works on a turn, which the message joins rather than starting one of its own; Enter is pressed only if
+    /// no question, permission or menu showed meanwhile.
+    fn deliver(&self, target: &str, worker: &Rc<WorkerRuntime>, message: MessageRecord, mid_turn: bool) {
         let id = message.id.clone();
         worker.inbox.delivering.set(true);
-        *worker.inbox.turn.borrow_mut() = Some(MessageTurn {
-            message_id: id.clone(),
-            started: false,
-            stalled: false,
-            timer: None,
-        });
+        {
+            let mut turn = worker.inbox.turn.borrow_mut();
+            match turn.as_mut() {
+                Some(current) if mid_turn => current.steered.push(id.clone()),
+                _ => {
+                    *turn = Some(MessageTurn {
+                        message_ids: if mid_turn { Vec::new() } else { vec![id.clone()] },
+                        steered: if mid_turn { vec![id.clone()] } else { Vec::new() },
+                        started: mid_turn,
+                        stalled: false,
+                        follow_up: false,
+                        timer: None,
+                    });
+                }
+            }
+        }
         let by = self
             .get_session(target)
             .map_or(ReplyBy::Shell, |session| ReplyBy::of(&session));
@@ -1135,12 +1223,32 @@ impl Daemon {
         let daemon = self.clone();
         let worker = Rc::clone(worker);
         let target = target.to_owned();
+        let pasted_at = Instant::now();
         drop(spawn(async move {
             tokio::time::sleep(SUBMIT_AFTER_PASTE).await;
-            if daemon.is_current_worker(&target, &worker) && !worker.channel.is_exited() {
+            let mut current = daemon.is_current_worker(&target, &worker) && !worker.channel.is_exited();
+            // Mid-turn a dialog may show at any moment, and an Enter would answer it: Enter only once a screen drawn
+            // after the paste shows the input, nothing asking below it.
+            if current && mid_turn {
+                let deadline = pasted_at + SCREEN_AFTER_PASTE;
+                while worker.inbox.screen_at.get().is_none_or(|at| at <= pasted_at) && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                current = daemon.is_current_worker(&target, &worker) && !worker.channel.is_exited();
+            }
+            if current && mid_turn && !daemon.shows_input_after(&target, &worker, pasted_at) {
+                worker.inbox.delivering.set(false);
+                daemon.not_submitted(&target, &worker, &id);
+                return;
+            }
+            if current {
                 daemon.send_worker_event(&target, agent_input("\r"));
             }
             worker.inbox.delivering.set(false);
+            if mid_turn {
+                daemon.log(&format!("delivered message {id} to {target} while it works")).await;
+                return;
+            }
             let wait = daemon.messages.borrow().turn_start_wait;
             let weak = daemon.downgrade();
             let (session, message) = (target.clone(), id.clone());
@@ -1150,7 +1258,7 @@ impl Daemon {
                 }
             });
             if let Some(turn) = worker.inbox.turn.borrow_mut().as_mut()
-                && turn.message_id == id
+                && turn.first() == Some(id.as_str())
                 && !turn.started
             {
                 turn.timer = Some(timer);
@@ -1159,26 +1267,77 @@ impl Daemon {
         }));
     }
 
+    /// `target`'s screen, drawn after `pasted_at`, shows its input and nothing asking, and it waits on no question or
+    /// permission: an Enter submits the paste rather than answering a dialog.
+    fn shows_input_after(&self, target: &str, worker: &WorkerRuntime, pasted_at: Instant) -> bool {
+        let asks = self.get_session(target).is_some_and(|session| {
+            session
+                .attention
+                .as_ref()
+                .is_some_and(|attention| attention.state == AttentionState::NeedsInput && attention.carried.is_none())
+        });
+        let drawn_after = worker.inbox.screen_at.get().is_some_and(|at| at > pasted_at);
+        !asks && drawn_after && worker.screen.borrow().as_deref().is_some_and(shows_agent_input)
+    }
+
+    /// A message typed in while `target` worked was not submitted: a question, permission or menu showed before its
+    /// Enter (or no screen showed the input after it). It is marked so, a waiting sender is told, and the queue waits
+    /// until you press Enter in the session or clear its input: nothing is typed onto it.
+    fn not_submitted(&self, target: &str, worker: &WorkerRuntime, message_id: &str) {
+        if let Some(turn) = worker.inbox.turn.borrow_mut().as_mut() {
+            turn.steered.retain(|id| id != message_id);
+        }
+        worker.inbox.unsubmitted.set(true);
+        let noted = self.update_message(message_id, |message| {
+            message.note = Some(
+                "Typed while it worked, but it asked something before Enter, so it was not submitted: it may still be \
+                 in the input. Nothing was typed again"
+                    .to_owned(),
+            );
+        });
+        self.publish_messages(&noted.into_iter().collect::<Vec<_>>());
+        self.resolve_wait(message_id, Self::outcome(WaitOutcomeKind::NotStarted));
+        self.log_soon(format!(
+            "message {message_id}: typed into {target} while it worked, but it asked something before Enter"
+        ));
+        self.pump_messages(target);
+    }
+
     /// [`TURN_START_WAIT`] after a delivery: with signals and no turn, the message is marked and the queue stops;
-    /// without signals, the queue goes on.
+    /// without signals, the queue goes on. After a turn that messages were typed into, no turn is no harm: the agent
+    /// read them in it.
     fn check_turn_started(&self, target: &str, message_id: &str) {
         let Some(worker) = self.worker(target) else {
             return;
         };
         let signals = worker.inbox.signals.get();
-        {
+        let read_before = {
             let mut turn = worker.inbox.turn.borrow_mut();
             match turn.as_mut() {
-                Some(current) if current.message_id == message_id && !current.started => {
-                    if signals {
+                Some(current) if current.first() == Some(message_id) && !current.started => {
+                    if current.follow_up {
+                        turn.take().map(|turn| turn.message_ids)
+                    } else if signals {
                         current.stalled = true;
                         current.timer = None;
+                        None
                     } else {
                         *turn = None;
+                        None
                     }
                 }
                 _ => return,
             }
+        };
+        // No turn after one that messages were typed into: the agent read them in it, which has ended.
+        if let Some(ids) = read_before {
+            if signals {
+                for id in ids {
+                    self.resolve_wait(&id, Self::outcome(WaitOutcomeKind::Ended));
+                }
+            }
+            self.pump_messages(target);
+            return;
         }
         if !signals {
             self.pump_messages(target);
@@ -1206,9 +1365,11 @@ impl Daemon {
         }
     }
 
-    /// The turn a message started ended; `answered_by_signal`: it ended with response-ended (or failed, limited), so
-    /// a sender still waiting learns its message ended without a reply.
-    fn turn_ended(&self, worker: &WorkerRuntime, answered_by_signal: bool) {
+    /// The turn a message started (or one messages were typed into) ended; `answered_by_signal`: it ended with
+    /// response-ended (or failed, limited), so a sender still waiting learns its message ended without a reply.
+    /// Messages typed into it may yet start the turn after (an agent submits what it did not read): that one answers
+    /// them, or, if none starts within [`TURN_START_WAIT`], the one that ended did.
+    fn turn_ended(&self, target: &str, worker: &WorkerRuntime, answered_by_signal: bool) {
         let ended = {
             let mut turn = worker.inbox.turn.borrow_mut();
             match turn.as_ref() {
@@ -1216,11 +1377,33 @@ impl Daemon {
                 _ => None,
             }
         };
-        if let Some(turn) = ended
-            && answered_by_signal
-        {
-            self.resolve_wait(&turn.message_id, Self::outcome(WaitOutcomeKind::Ended));
+        let Some(ended) = ended else {
+            return;
+        };
+        if answered_by_signal {
+            for id in &ended.message_ids {
+                self.resolve_wait(id, Self::outcome(WaitOutcomeKind::Ended));
+            }
         }
+        let Some(first) = ended.steered.first().cloned() else {
+            return;
+        };
+        let wait = self.messages.borrow().turn_start_wait;
+        let weak = self.downgrade();
+        let session = target.to_owned();
+        let timer = Timer::after(wait, move || {
+            if let Some(daemon) = weak.upgrade() {
+                daemon.check_turn_started(&session, &first);
+            }
+        });
+        *worker.inbox.turn.borrow_mut() = Some(MessageTurn {
+            message_ids: ended.steered,
+            steered: Vec::new(),
+            started: false,
+            stalled: false,
+            follow_up: true,
+            timer: Some(timer),
+        });
     }
 
     /// Senders waiting on messages to `target` (held or delivered, not answered) learn that it waits on a question
@@ -1292,9 +1475,9 @@ impl Daemon {
             Some(AttentionState::Working) => self.turn_started(&worker),
             Some(AttentionState::NeedsInput) => self.tell_waiters_waiting(target),
             Some(AttentionState::ResponseEnded | AttentionState::Failed | AttentionState::Limited) => {
-                self.turn_ended(&worker, true);
+                self.turn_ended(target, &worker, true);
             }
-            Some(AttentionState::Unknown) | None => self.turn_ended(&worker, false),
+            Some(AttentionState::Unknown) | None => self.turn_ended(target, &worker, false),
         }
         self.pump_messages(target);
     }
@@ -1308,7 +1491,7 @@ impl Daemon {
         if !worker.inbox.signals.get() {
             match status {
                 AgentActivityStatus::Active => self.turn_started(&worker),
-                AgentActivityStatus::Idle => self.turn_ended(&worker, false),
+                AgentActivityStatus::Idle => self.turn_ended(target, &worker, false),
                 _ => {}
             }
         }
@@ -1341,6 +1524,7 @@ impl Daemon {
         let typed = worker.inbox.unsent.borrow_mut().type_keys(data, in_dialog);
         if typed.cleared {
             // You sent what was in the input: a stalled message is yours to deal with now.
+            worker.inbox.unsubmitted.set(false);
             let mut turn = worker.inbox.turn.borrow_mut();
             if turn.as_ref().is_some_and(|turn| turn.stalled) {
                 *turn = None;

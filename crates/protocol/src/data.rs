@@ -1733,6 +1733,9 @@ pub struct MessageRecord {
     pub text_truncated: Option<bool>,
     /// The sender waits for an answer (`send --wait`).
     pub wants_answer: Option<bool>,
+    /// Typed in while its target works on a turn, for the agent to read in that turn (`send --now`), when the target
+    /// reports turn signals; else, and while it is idle, as any message.
+    pub now: Option<bool>,
     /// A reply's (or notice's) message.
     pub in_reply_to: Option<String>,
     /// The IDs of its replies, oldest first.

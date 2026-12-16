@@ -108,6 +108,11 @@ pub fn shows_agent_prompt(screen: &str) -> bool {
     AGENT_PROMPT.is_match(below)
 }
 
+/// Not in the TS: the agent shows its input (a line where it takes typing), and no menu or question below it.
+pub fn shows_agent_input(screen: &str) -> bool {
+    screen.lines().any(is_input_line) && !shows_agent_prompt(screen)
+}
+
 /// Not in the TS: a line where the agent takes typing: a prompt glyph (`❯`, `›`, `>`), after a box border (`│`) if any,
 /// not followed by a numbered option (`❯ 1. Yes` is a menu's choice, or a prompt you sent, echoed).
 fn is_input_line(line: &str) -> bool {

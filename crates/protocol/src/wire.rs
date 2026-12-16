@@ -1001,6 +1001,9 @@ pub struct SendMessage {
     pub wait: Option<bool>,
     #[serde(default, deserialize_with = "lenient::size")]
     pub timeout_ms: Option<i64>,
+    /// `send --now`: typed in while the target works on a turn, not once it is idle.
+    #[serde(default, deserialize_with = "lenient::strict_true")]
+    pub now: Option<bool>,
     /// Set by `deckhand` commands run inside a session: the daemon checks it and sends as that session.
     #[serde(default)]
     pub caller: Option<AgentCaller>,

@@ -105,7 +105,7 @@ note add - <<'EOF' ... EOF). Steps go in with deckhand step add. Only inside a D
 
 /// `deckhand send --help`.
 pub const SEND_USAGE: &str = "\
-Usage: deckhand send <session id> <message>|- [--wait [--timeout <duration>]] [--json]
+Usage: deckhand send <session id> <message>|- [--now] [--wait [--timeout <duration>]] [--json]
        deckhand send --cancel <message id> [--json]
 
 Sends a message to another session: it is queued, then typed into that session's agent and submitted once the
@@ -116,6 +116,10 @@ the order sent, under a header saying who sent them. Inside a Deckhand session, 
 note (deckhand note add) and point at it. Prints the message's ID; the receiver answers with deckhand reply.
 
   -                  Read the message from stdin (a quoted heredoc: deckhand send <id> - <<'EOF' ... EOF)
+  --now              Type it in while the session works on a turn, so its agent can take it in during that turn
+                     (to redirect it), ahead of messages waiting for it to be idle. Still never into a question,
+                     permission or menu, nor over text you have not sent. Only for agents that report turns (Claude,
+                     Codex with hooks); to others, and to a session that is idle, it goes as any message.
   --wait             Wait for the first reply and print it (run it with a long timeout: Bash timeout 600000).
                      It returns early, with the exit status in brackets, when the session waits on a question
                      or permission (3), ends its turn without replying (4; agents that report turns: Claude,
@@ -312,6 +316,8 @@ pub struct SendArgs {
     pub text: TextSource,
     /// `--wait`, with its timeout in milliseconds (default [`DEFAULT_WAIT_MS`]).
     pub wait: Option<u64>,
+    /// `--now`: typed in while the session works on a turn.
+    pub now: bool,
 }
 
 /// `send --wait` without `--timeout`: 9 minutes, inside the 10 minutes a Bash tool call may take.
@@ -824,6 +830,7 @@ fn parse_send(rest: &[String]) -> Result<Invocation, DhError> {
     let usage = SEND_USAGE;
     let options = [
         ("--wait", Kind::Switch),
+        ("--now", Kind::Switch),
         ("--timeout", Kind::Value),
         ("--cancel", Kind::Value),
     ];
@@ -832,8 +839,8 @@ fn parse_send(rest: &[String]) -> Result<Invocation, DhError> {
         return Ok(help(usage));
     }
     if let Some(id) = scanned.value("--cancel") {
-        if scanned.switch("--wait") || scanned.value("--timeout").is_some() {
-            return Err(usage_error("--cancel takes no --wait or --timeout", usage));
+        if scanned.switch("--wait") || scanned.switch("--now") || scanned.value("--timeout").is_some() {
+            return Err(usage_error("--cancel takes no --wait, --now or --timeout", usage));
         }
         none(&scanned, usage)?;
         if id.trim().is_empty() {
@@ -867,6 +874,7 @@ fn parse_send(rest: &[String]) -> Result<Invocation, DhError> {
             to: to.clone(),
             text,
             wait: scanned.switch("--wait").then(|| timeout.unwrap_or(DEFAULT_WAIT_MS)),
+            now: scanned.switch("--now"),
         }),
         json: scanned.json,
     })
@@ -1088,6 +1096,7 @@ mod tests {
                 to: "1a2b".into(),
                 text: TextSource::Given("--verbose is broken".into()),
                 wait: None,
+                now: false,
             })
         );
     }
@@ -1352,6 +1361,7 @@ mod tests {
                 to: "1a2b".into(),
                 text: TextSource::Given("Which store?".into()),
                 wait: None,
+                now: false,
             })
         );
         assert_eq!(
@@ -1361,6 +1371,7 @@ mod tests {
                     to: "1a2b".into(),
                     text: TextSource::Stdin,
                     wait: Some(DEFAULT_WAIT_MS),
+                    now: false,
                 }),
                 json: true
             }
@@ -1369,6 +1380,12 @@ mod tests {
             panic!()
         };
         assert_eq!(args.wait, Some(90_000));
+        assert!(!args.now);
+        let Action::Send(args) = parsed(&["send", "1a2b", "Stop: the API changed", "--now", "--wait"]).action else {
+            panic!()
+        };
+        assert!(args.now);
+        assert_eq!(args.wait, Some(DEFAULT_WAIT_MS));
         assert_eq!(
             parsed(&["send", "--cancel", "7a3f"]).action,
             Action::CancelMessage("7a3f".into())
