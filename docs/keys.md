@@ -131,7 +131,7 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `◆` | Before the title: response ended, unread until you attach to the agent or press `u` (agent signals) |
 | `!` | Before the title: failed (red) or interrupted (yellow) |
 | `⌛` | Before the title: rate-limited (agent signals) |
-| `▾` / `▸` | Parent with sub-sessions, expanded / collapsed (`c`); `+N` after its title counts the ones hidden |
+| `▾` / `▸` | After the title: has sub-sessions, expanded / collapsed (`c`), followed by `+N`, how many are hidden |
 | `↳` | Clean sub-session |
 | `⑂` | Forked sub-session |
 | `◎` | Right after the title: an orchestrator (`O`), named after its idea (cut before the mark when narrow). Its details say `◎ orchestrator · plans and dispatches sessions`; its sub-sessions' say `↳ sub-session of ◎ <idea>`, and in sections by state they sit under a line naming it (`◎ Rework auth ┄┄┄`) |

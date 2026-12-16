@@ -14,8 +14,8 @@ use deckhand_core::session_features::{
     filter_session_list, session_blocked, session_has_unread_reply, session_needs_attention,
 };
 use deckhand_core::session_order::{
-    governing_collapse_level, parent_of, partly_collapsed_hidden, place_session, session_descendants, session_has_children,
-    sort_sessions_for_sidebar, step_placement,
+    governing_collapse_level, parent_of, partly_collapsed_hidden, place_session, session_descendants,
+    session_has_children, sort_sessions_for_sidebar, step_placement,
 };
 use deckhand_core::session_sections::{TimeOrder, session_section};
 use deckhand_core::workspace::{no_workspace_reason, workspace_key};
@@ -2526,7 +2526,10 @@ pub(crate) mod tests {
         assert_eq!(app.browse.collapse_levels.get("p"), Some(&CollapseLevel::Done));
         // Back to what the parent gives it, it follows the parent again.
         handle_browse(&mut app, &text("c"));
-        assert_eq!(status(&app), "Hiding 1 exited or done sub-session · c collapses them all");
+        assert_eq!(
+            status(&app),
+            "Hiding 1 exited or done sub-session · c collapses them all"
+        );
         assert_eq!(listed(&app), ["p", "kid", "kid-live"]);
         assert_eq!(app.browse.collapse_levels.get("kid"), None);
         // Showing all from the parent clears the sub-session's own too.
@@ -2536,7 +2539,10 @@ pub(crate) mod tests {
         app.set_selected_id(Some("p".to_owned()));
         handle_browse(&mut app, &text("c"));
         handle_browse(&mut app, &text("c"));
-        assert_eq!(status(&app), "Showing all 4 sub-sessions · c hides the exited and done ones");
+        assert_eq!(
+            status(&app),
+            "Showing all 4 sub-sessions · c hides the exited and done ones"
+        );
         assert!(app.browse.collapse_levels.is_empty());
     }
 

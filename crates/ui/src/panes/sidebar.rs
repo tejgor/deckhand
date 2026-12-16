@@ -312,7 +312,9 @@ pub fn part_style_spec(part: &RowPart, row: &SidebarRow) -> PartStyleSpec {
         | RowRole::Count
         | RowRole::Integrated
         | RowRole::Outdated => spec(INK_THEME.muted, true),
-        RowRole::Done | RowRole::Agent | RowRole::DevShared | RowRole::Parent => spec(INK_THEME.muted, false),
+        RowRole::Done | RowRole::Agent | RowRole::DevShared | RowRole::Parent | RowRole::Fold => {
+            spec(INK_THEME.muted, false)
+        }
         RowRole::Dev => spec(INK_THEME.success, false),
         RowRole::Messages => spec(INK_THEME.accent, false),
         RowRole::Cleanup => spec(INK_THEME.error, false),
@@ -911,6 +913,7 @@ mod tests {
             "merged" => RowRole::Merged,
             "done" => RowRole::Done,
             "count" => RowRole::Count,
+            "fold" => RowRole::Fold,
             "integrated" => RowRole::Integrated,
             "outdated" => RowRole::Outdated,
             "agent" => RowRole::Agent,
@@ -1060,7 +1063,7 @@ mod tests {
             [
                 "╭────────────────────────────────╮",
                 "│ Sessions         all 7/7 · ! 2 │",
-                "│  1 ▾ ⠋ auth refactor       ▶ ✶ │",
+                "│  1 ⠋ auth refactor       ▾ ▶ ✶ │",
                 // Not in the TS: its sub-sessions share the worktree's running Dev (a muted ▶).
                 "│  2   ↳ ● write tests       ▶ π │",
                 "│  3   ⑂ ○ try alt approach  ▶ ✶ │",
@@ -1357,7 +1360,8 @@ mod tests {
             render(&props, 34, 24)
         };
         let rule = |lines: &[String]| lines.iter().position(|line| line.starts_with("│ ──────"));
-        let blank_above_rule = |lines: &[String]| lines[rule(lines).unwrap_or(0) - 1].trim_matches(['│', ' ']).is_empty();
+        let blank_above_rule =
+            |lines: &[String]| lines[rule(lines).unwrap_or(0) - 1].trim_matches(['│', ' ']).is_empty();
         let typical = rule(&render_with("s0"));
         // Moving through the sessions without a task neither moves the details nor leaves a blank row above them.
         for index in (0..40).filter(|index| !with_tasks.contains(&format!("s{index}").as_str())) {
@@ -1371,13 +1375,22 @@ mod tests {
         let with_task = render_with("s21");
         assert_eq!(rule(&with_task), typical.map(|rule| rule - 1), "{with_task:#?}");
         assert_eq!(with_task[2..5], plain[2..5], "the list starts in the same place");
-        assert!(with_task.iter().any(|line| line.contains("› 22 ● session number 21")), "{with_task:#?}");
-        assert!(with_task[with_task.len() - 2].contains("◆ Fix the footer"), "{with_task:#?}");
+        assert!(
+            with_task.iter().any(|line| line.contains("› 22 ● session number 21")),
+            "{with_task:#?}"
+        );
+        assert!(
+            with_task[with_task.len() - 2].contains("◆ Fix the footer"),
+            "{with_task:#?}"
+        );
         assert!(!blank_above_rule(&with_task), "{with_task:#?}");
         // At the bottom of the list, likewise, and the selection stays in view.
         let last = render_with("s39");
         assert_eq!(rule(&last), typical.map(|rule| rule - 1), "{last:#?}");
-        assert!(last.iter().any(|line| line.contains("› 40 ● session number 39")), "{last:#?}");
+        assert!(
+            last.iter().any(|line| line.contains("› 40 ● session number 39")),
+            "{last:#?}"
+        );
         assert!(!last.iter().any(|line| line.contains('↓')), "{last:#?}");
         assert!(last[last.len() - 2].contains("◆ Fix the footer"), "{last:#?}");
     }
@@ -1388,11 +1401,14 @@ mod tests {
         let sessions = refs(&list);
         // A quarter of the sessions have a task: more than the share the kept rows leave out, so they are kept for.
         let task_of = |entry: &SessionRecord| {
-            entry.id[1..].parse::<usize>().is_ok_and(|index| index % 4 == 0).then(|| DetailTask {
-                title: "Fix the footer".to_owned(),
-                done: false,
-                steps: None,
-            })
+            entry.id[1..]
+                .parse::<usize>()
+                .is_ok_and(|index| index % 4 == 0)
+                .then(|| DetailTask {
+                    title: "Fix the footer".to_owned(),
+                    done: false,
+                    steps: None,
+                })
         };
         let render_with = |selected: usize| {
             let id = format!("s{selected}");
@@ -1415,7 +1431,10 @@ mod tests {
             // A session with a task shows it; one without leaves a blank row between the list and its details.
             if index % 4 == 0 {
                 assert_eq!(rule(&lines), first + 1, "s{index}: {lines:#?}");
-                assert!(lines[lines.len() - 2].contains("◆ Fix the footer"), "s{index}: {lines:#?}");
+                assert!(
+                    lines[lines.len() - 2].contains("◆ Fix the footer"),
+                    "s{index}: {lines:#?}"
+                );
             } else {
                 assert_eq!(rule(&lines), first + 2, "s{index}: {lines:#?}");
             }
@@ -1576,8 +1595,8 @@ mod tests {
         let collapsed: HashSet<String> = ["p".to_owned()].into_iter().collect();
         let narrow_row =
             |width: usize| texts(rows_of(&pair[..1], &pair, width, Some(&collapsed), Some(&installed)))[0].clone();
-        assert_eq!(narrow_row(30), "  1 ▸ ● parent session  +1 ↑ ✶");
-        assert_eq!(narrow_row(17), "  1 ▸ ● par… +1 ✶");
+        assert_eq!(narrow_row(30), "  1 ● parent session  ▸ +1 ↑ ✶");
+        assert_eq!(narrow_row(17), "  1 ● par… ▸ +1 ✶");
         // Without versions nothing changes.
         assert_eq!(
             texts(rows_of(&sessions[..1], &sessions, 31, None, None))[0],

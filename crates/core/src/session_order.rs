@@ -751,7 +751,11 @@ mod tests {
         assert_eq!(hidden(CollapseLevel::Open), ["done"]);
         assert_eq!(hidden(CollapseLevel::Exited), ["done", "mid-exited"]);
         assert_eq!(
-            governing_collapse_level(&sessions[3], &sessions, &IndexMap::from([("p".to_owned(), CollapseLevel::Done)])),
+            governing_collapse_level(
+                &sessions[3],
+                &sessions,
+                &IndexMap::from([("p".to_owned(), CollapseLevel::Done)])
+            ),
             Some(CollapseLevel::Done)
         );
     }

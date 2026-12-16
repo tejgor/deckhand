@@ -235,6 +235,6 @@ fn tasks_board_is_the_list_with_sessions_on_lines_and_notes() {
     ui.press("g");
     ui.screen("› ☐ Write the docs");
     ui.press("o");
-    ui.screen("› 1 ▾ ● Write the docs");
+    ui.screen("› 1 ● Write the docs");
     ui.screen("x stop");
 }

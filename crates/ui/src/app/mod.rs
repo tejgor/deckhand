@@ -1306,9 +1306,11 @@ impl App {
         self.browse.collapsed_session_ids.retain(|id| !ancestors.contains(id));
         // Not in the TS: the nearest ancestor with a level decides, so drop levels from the nearest up while the one
         // deciding would hide the session; unless `c` has not hidden it (or what it is under) yet, so it is in sight.
-        let out_of_sight = self.browse.fold_hidden.as_ref().is_none_or(|hidden| {
-            hidden.contains(session_id) || ancestors.iter().any(|id| hidden.contains(id))
-        });
+        let out_of_sight = self
+            .browse
+            .fold_hidden
+            .as_ref()
+            .is_none_or(|hidden| hidden.contains(session_id) || ancestors.iter().any(|id| hidden.contains(id)));
         for id in ancestors.iter().filter(|_| out_of_sight) {
             match self.browse.collapse_levels.get(id) {
                 Some(level) if collapse_hides(target, *level) => {

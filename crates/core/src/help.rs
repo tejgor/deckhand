@@ -136,7 +136,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "▾ ▸",
-                text: "Has sub-sessions: expanded / collapsed (c)",
+                text: "After the title: sub-sessions shown / collapsed (c)",
             },
             HelpLine::Key {
                 keys: "↳ ⑂  ◎",

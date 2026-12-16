@@ -62,6 +62,10 @@ pub enum RowRole {
     Done,
     #[serde(rename = "count")]
     Count,
+    /// Not in the TS: `▾` / `▸` on a row with sub-sessions (expanded / collapsed, `c`), before its `+N`: after the title,
+    /// so every row's status glyph and title start in the same column. Never dropped for room.
+    #[serde(rename = "fold")]
+    Fold,
     /// Not in the TS: `2/3 in` on a worktree's row: how many of the worktrees stacked directly on it are merged into
     /// it, of how many (muted, like the count).
     #[serde(rename = "integrated")]
@@ -299,16 +303,16 @@ fn parent_of<'a>(session: &SessionRecord, sessions: &[&'a SessionRecord]) -> Opt
     sessions.iter().copied().find(|candidate| candidate.id == parent)
 }
 
-/// Columns of indent before a row's ▾ ▸ and ↳ ⑂: for each ancestor `listed` shows, its ▾ and its own ↳ ⑂ (a
-/// top-level session has no ↳ ⑂), so a sub-session's marker starts under its parent's status glyph at every depth.
-/// Two columns a level would put a grandchild's title under its parent's, the parent's ▾ having taken the step.
-/// `apart` (the state view's row under a line naming its parent) adds one step.
+/// Columns of indent before a row's ↳ ⑂: for each ancestor `listed` shows, its status glyph and its own ↳ ⑂ (a
+/// top-level session has no ↳ ⑂), so a sub-session's marker starts under its parent's title at every depth (the ▾ ▸
+/// follow the title, not in front of it). `apart` (the state view's row under a line naming its parent) adds one
+/// step.
 fn tree_indent(session: &SessionRecord, listed: &[&SessionRecord], apart: bool) -> usize {
     let mut indent = if apart { 2 } else { 0 };
     let mut seen: HashSet<&str> = HashSet::from([session.id.as_str()]);
     let mut current = session;
     while let Some(parent) = parent_of(current, listed).filter(|parent| seen.insert(parent.id.as_str())) {
-        // Its ▾, then its own ↳ ⑂.
+        // Its status glyph, then its own ↳ ⑂.
         let kind = if parent.sub_session_kind.is_some() { 2 } else { 0 };
         indent += 2 + kind;
         current = parent;
@@ -463,19 +467,12 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
                 input.shared_dev.then_some(RowRole::DevShared)
             };
         }
-        let marks = format!(
-            "{}{}",
-            if has_children {
-                if collapsed { "▸ " } else { "▾ " }
-            } else {
-                ""
-            },
-            match session.sub_session_kind {
-                Some(SubSessionKind::Forked) => "⑂ ",
-                Some(SubSessionKind::Clean) => "↳ ",
-                None => "",
-            },
-        );
+        let marks = match session.sub_session_kind {
+            Some(SubSessionKind::Forked) => "⑂ ",
+            Some(SubSessionKind::Clean) => "↳ ",
+            None => "",
+        }
+        .to_owned();
         let mut prefix = vec![
             if selected {
                 part("›", RowRole::Cursor)
@@ -504,12 +501,15 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         let role_part = (session.role == Some(SessionRole::Orchestrator))
             .then(|| part(format!(" {ORCHESTRATOR_MARKER}"), RowRole::Role));
         let role_width = role_part.as_ref().map_or(0, |part| jlen(&part.text));
+        // Not in the TS: the ▾ ▸ after the title, with its gap: never dropped, so the indent leaves room for it.
+        let fold_width = if has_children { 2 } else { 0 };
         let room = width
             - parts_width(&prefix)
             - jlen(&marks)
             - role_width
             - 1
             - jlen(program_glyph(session.program))
+            - fold_width
             - min_title;
         let indent = tree_indent(session, listed, apart).min(usize::try_from(room).unwrap_or(0).max(2 * depth.min(4)));
         let tree = format!("{}{marks}", " ".repeat(indent));
@@ -545,6 +545,10 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
             .and_then(|id| stacked.get(id))
         {
             suffix.push(part(format!("{merged}/{total} in"), RowRole::Integrated));
+        }
+        // Not in the TS: ▾ ▸ after the title, with the count of what it hides.
+        if has_children {
+            suffix.push(part(if collapsed { "▸" } else { "▾" }, RowRole::Fold));
         }
         if child_count > 0 {
             suffix.push(part(format!("+{child_count}"), RowRole::Count));
@@ -1902,7 +1906,7 @@ mod tests {
                 }
             ),
             [
-                "  1 ▾ ⠋ auth refactor                     ▶ ✶",
+                "  1 ⠋ auth refactor                     ▶ ▾ ✶",
                 "  2   ↳ ● write tests                       π",
                 "  3   ⑂ ○ try alt approach                  ✶",
                 "› 4 ? fix flaky checkout e2e test on CI     ◇",
@@ -1923,7 +1927,7 @@ mod tests {
         assert_eq!(
             narrow,
             [
-                "  1 ▾ ⠋ auth ref… ▶ ✶",
+                "  1 ⠋ auth ref… ▶ ▾ ✶",
                 "  2   ↳ ● write te… π",
                 "  3   ⑂ ○ try alt … ✶",
                 "› 4 ? fix flaky ch… ◇",
@@ -1974,16 +1978,18 @@ mod tests {
                 ..Opts::default()
             },
         );
-        assert_eq!(collapsed[0], "  1 ▾ ● p0        ! ✶");
+        assert_eq!(collapsed[0], "  1 ● p0        ! ▾ ✶");
         // p2 (collapsed, merged) takes its full step and drops its +3 count and ✓. At depth 4 a full step would leave
         // no title, so the row keeps the old two columns a level and the title gets what is left.
-        assert_eq!(collapsed[2], "  3       ▸ ↳ ● p2  ✶");
-        assert_eq!(collapsed[4], "  5         ▸ ↳ ● p ✶");
+        assert_eq!(collapsed[2], "  3       ↳ ● p2  ▸ ✶");
+        // The ▸ after the title is never dropped: the indent leaves room for it.
+        assert_eq!(collapsed[4], "  5         ↳ ● p ▸ ✶");
     }
 
     #[test]
-    fn a_sub_sessions_marker_starts_under_its_parents_status_glyph_at_every_depth() {
-        // The shape that showed grandchildren at their parent's level: a parent's ▾ took the two columns a level adds.
+    fn a_sub_sessions_marker_starts_under_its_parents_title_at_every_depth() {
+        // The shape that showed grandchildren at their parent's level. The ▾ follows the title, so every status glyph
+        // and title of a level start in one column, and a sub-session's marker starts under its parent's title.
         let list = vec![
             sess("root", json!({})),
             sess("clean", json!({"parentSessionId": "root", "subSessionKind": "clean"})),
@@ -1999,10 +2005,11 @@ mod tests {
         ];
         let rows = texts(&refs(&list), Opts::default());
         let column = |row: &str, text: &str| row.find(text).map(|at| row[..at].chars().count());
-        assert_eq!(column(&rows[0], "●"), column(&rows[1], "↳"));
-        assert_eq!(column(&rows[0], "●"), column(&rows[2], "▾"));
-        assert_eq!(column(&rows[2], "●"), column(&rows[3], "⑂"));
-        assert_eq!(column(&rows[2], "●"), column(&rows[4], "↳"));
+        assert_eq!(column(&rows[0], "root"), column(&rows[1], "↳"));
+        assert_eq!(column(&rows[0], "root"), column(&rows[2], "⑂"));
+        assert!(column(&rows[2], "▾") > column(&rows[2], "fork"), "{}", rows[2]);
+        assert_eq!(column(&rows[2], "fork"), column(&rows[3], "⑂"));
+        assert_eq!(column(&rows[2], "fork"), column(&rows[4], "↳"));
         assert!(column(&rows[3], "grandfork") > column(&rows[2], "fork"));
         // A top-level fork has a ⑂ of its own, so its children step past it too.
         let list = vec![
@@ -2010,7 +2017,7 @@ mod tests {
             sess("child", json!({"parentSessionId": "top", "subSessionKind": "clean"})),
         ];
         let rows = texts(&refs(&list), Opts::default());
-        assert_eq!(column(&rows[0], "●"), column(&rows[1], "↳"));
+        assert_eq!(column(&rows[0], "top"), column(&rows[1], "↳"));
     }
 
     #[test]
@@ -2348,14 +2355,14 @@ mod tests {
             )[0]
             .parts
             .iter()
-            .filter(|part| matches!(part.role, RowRole::Tree | RowRole::Count))
+            .filter(|part| matches!(part.role, RowRole::Tree | RowRole::Fold | RowRole::Count))
             .map(|part| part.text.clone())
             .collect()
         };
         assert!(tree(SessionFilter::Active, &[]).is_empty());
         assert!(tree(SessionFilter::Active, &["parent"]).is_empty());
-        assert_eq!(tree(SessionFilter::Archived, &[]), ["▾ "]);
-        assert_eq!(tree(SessionFilter::All, &["parent"]), ["▸ ", "+1"]);
+        assert_eq!(tree(SessionFilter::Archived, &[]), ["▾"]);
+        assert_eq!(tree(SessionFilter::All, &["parent"]), ["▸", "+1"]);
         assert_eq!(location_text(&parent, &all, None, None), "⎇ feat/auth");
         let unarchived = SessionRecord {
             archived_at: None,
@@ -2478,7 +2485,8 @@ mod tests {
                     .collect()
             })
             .collect();
-        assert_eq!(trees, ["▾ ", "  ↳ "]);
+        // The parent's ▾ follows its title (not a tree part); its child's ↳ starts under that title.
+        assert_eq!(trees, ["", "  ↳ "]);
     }
 
     #[test]
@@ -2521,8 +2529,8 @@ mod tests {
         let list = [orchestrator, child, plain];
         let all = refs(&list);
         let rows = texts(&all, Opts::default());
-        assert_eq!(rows[0], "  1 ▾ ● Orchestrator ◎                      ✶");
-        // The child's ↳ starts under the orchestrator's status glyph, as under any parent's.
+        assert_eq!(rows[0], "  1 ● Orchestrator ◎                      ▾ ✶");
+        // The child's ↳ starts under the orchestrator's title, as under any parent's.
         assert_eq!(rows[1], "  2   ↳ ● Kid                               ✶");
         assert_eq!(rows[2], "  3 ● Plain                                 ✶");
         // Every row keeps the width the drop rules give it; the mark is its own part, after the title, not the tree.
@@ -2535,7 +2543,8 @@ mod tests {
                 .find(|part| part.role == role)
                 .map(|part| part.text.as_str())
         };
-        assert_eq!(role(RowRole::Tree), Some("▾ "));
+        assert_eq!(role(RowRole::Tree), None);
+        assert_eq!(role(RowRole::Fold), Some("▾"));
         assert_eq!(role(RowRole::Role), Some(" ◎"));
         // Narrow, the title keeps its minimum: the mark stays right after it, the title is cut.
         let narrow = texts(
@@ -3363,8 +3372,8 @@ mod tests {
                 },
             )
         };
-        assert_eq!(at(34), ["  1 ▾ ● auth              1/4 in ✶"]);
-        assert_eq!(at(37), ["  1 ▾ ● auth                 1/4 in ✶"]);
+        assert_eq!(at(34), ["  1 ● auth              1/4 in ▾ ✶"]);
+        assert_eq!(at(37), ["  1 ● auth                 1/4 in ▾ ✶"]);
         // Another top-level session that joined auth's worktree: the first listed carries it.
         let mut joined = list.clone();
         joined.push(sess(
@@ -3406,9 +3415,9 @@ mod tests {
             )[0]
             .clone()
         };
-        assert_eq!(row(21), "  1 ▾ ● auth 1/4 in ✶");
+        assert_eq!(row(21), "  1 ● auth 1/4 in ▾ ✶");
         // One column less and the title would go under its minimum: the count goes, the title stays whole.
-        assert_eq!(row(20), "  1 ▾ ● auth       ✶");
+        assert_eq!(row(20), "  1 ● auth       ▾ ✶");
     }
 
     #[test]
