@@ -136,7 +136,7 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
             HelpLine::Key {
                 keys: "▾ ▸",
-                text: "After the title: sub-sessions shown / collapsed (c)",
+                text: "After the title: sub-sessions open / collapsed (c), ▸3: 3 hidden",
             },
             HelpLine::Key {
                 keys: "↳ ⑂  ◎",
@@ -155,8 +155,8 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "Archived · merged · done (Space; its title muted)",
             },
             HelpLine::Key {
-                keys: "! +N",
-                text: "After the title: cleanup error · N hidden sub-sessions",
+                keys: "!",
+                text: "After the title: cleanup error",
             },
             HelpLine::Key {
                 keys: "✶ π ◇ Λ",
@@ -652,7 +652,6 @@ mod tests {
             "▶",
             "▣",
             "✓",
-            "+N",
             "✶",
             "π",
             "◇",

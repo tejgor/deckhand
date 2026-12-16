@@ -1519,7 +1519,7 @@ mod tests {
         let derived = app.derived();
         measure_sidebar(&mut app, &derived);
         let shown = app.browse.sidebar_content.expect("measured");
-        // Hiding the exited sub-session folds it into the parent's row as +1: that row is wider.
+        // Hiding the exited sub-session folds it into the parent's row as ▾1: that row is wider.
         app.browse
             .collapse_levels
             .insert("p".to_owned(), deckhand_protocol::records::CollapseLevel::Exited);
@@ -1528,7 +1528,7 @@ mod tests {
         measure_sidebar(&mut app, &derived);
         let folded = app.browse.sidebar_content.expect("measured");
         assert!(folded > shown, "{folded} vs {shown}");
-        // At that width the whole row, +1 included, is drawn uncut.
+        // At that width the whole row, ▾1 included, is drawn uncut.
         let rows: Vec<&SessionRecord> = derived.visible.iter().collect();
         let all: Vec<&SessionRecord> = derived.sessions.iter().collect();
         let hidden = app.partly_collapsed_ids(&derived.sessions);
@@ -1551,7 +1551,7 @@ mod tests {
         });
         let text: String = drawn[0].parts.iter().map(|part| part.text.as_str()).collect();
         assert!(
-            text.contains("conversation-testing-agent") && text.contains("+1"),
+            text.contains("conversation-testing-agent") && text.contains("▾1"),
             "{text}"
         );
     }

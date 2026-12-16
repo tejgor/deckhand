@@ -131,7 +131,7 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `◆` | Before the title: response ended, unread until you attach to the agent or press `u` (agent signals) |
 | `!` | Before the title: failed (red) or interrupted (yellow) |
 | `⌛` | Before the title: rate-limited (agent signals) |
-| `▾` / `▸` | After the title: has sub-sessions, expanded / collapsed (`c`), followed by `+N`, how many are hidden |
+| `▾` / `▸` | After the title: has sub-sessions, expanded / collapsed (`c`); with a number, how many are hidden (`▸3`, `▾1`) |
 | `↳` | Clean sub-session |
 | `⑂` | Forked sub-session |
 | `◎` | Right after the title: an orchestrator (`O`), named after its idea (cut before the mark when narrow). Its details say `◎ orchestrator · plans and dispatches sessions`; its sub-sessions' say `↳ sub-session of ◎ <idea>`, and in sections by state they sit under a line naming it (`◎ Rework auth ┄┄┄`) |
@@ -142,7 +142,6 @@ The agent starts with no task: attach (`o`) and type it, or start the session on
 | `!` | After the title: cleanup error |
 | `✓` | After the title: merged (by `m`, `M` or found merged elsewhere) |
 | `☑` | After the title: done (`space`) |
-| `+N` | After the title: N hidden sub-sessions |
 | `↑` | Runs an older agent version than the one installed: restart it (`x`, then `s`) to update |
 | `✶` | Agent: Claude |
 | `π` | Agent: Pi |

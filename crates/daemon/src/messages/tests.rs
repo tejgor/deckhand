@@ -1474,7 +1474,11 @@ fn a_now_message_is_typed_into_a_turn_ahead_of_those_waiting_for_idle() {
             .await
             .message;
         assert_eq!(steer.now, Some(true));
-        assert!(delivered_mid_turn(&daemon, &b, &mut fake).await.ends_with("\nStop: the API changed"));
+        assert!(
+            delivered_mid_turn(&daemon, &b, &mut fake)
+                .await
+                .ends_with("\nStop: the API changed")
+        );
         assert_eq!(status_of(&daemon, &steer.id), MessageStatus::Delivered);
         assert_eq!(kind_of(&daemon, &later), Some(HeldReasonKind::Working));
         // The agent submits it as the turn after (it had not read it): the other waits for that one too.
@@ -1584,12 +1588,21 @@ fn a_now_message_is_not_submitted_when_a_question_shows_before_its_enter() {
         fake.nothing_typed().await;
         let result = waited.await.unwrap();
         assert_eq!(result.outcome.unwrap().kind, WaitOutcomeKind::NotStarted);
-        assert!(result.message.note.unwrap_or_default().starts_with("Typed while it worked"));
+        assert!(
+            result
+                .message
+                .note
+                .unwrap_or_default()
+                .starts_with("Typed while it worked")
+        );
         // It may still be in the input: nothing is typed onto it, even once the agent works again, until you press
         // Enter in the session.
         *b.screen.borrow_mut() = Some("╭───╮\n│ > │\n╰───╯".into());
         hook(&daemon, "b", json!({"hook_event_name": "PostToolUse"})).await;
-        let next = send_ok(&daemon, now(send("b", "Next", Some("a"), None))).await.message.id;
+        let next = send_ok(&daemon, now(send("b", "Next", Some("a"), None)))
+            .await
+            .message
+            .id;
         fake.nothing_typed().await;
         assert_eq!(kind_of(&daemon, &next), Some(HeldReasonKind::Stalled));
         daemon.messages_on_input("b", "\r");
@@ -1612,7 +1625,14 @@ fn without_a_screen_showing_it_at_the_input_a_now_message_is_not_submitted() {
         // No screen is drawn after the paste: no Enter.
         tokio::time::sleep(SCREEN_AFTER_PASTE).await;
         fake.nothing_typed().await;
-        assert!(daemon.message(&id).unwrap().note.unwrap_or_default().starts_with("Typed while it worked"));
+        assert!(
+            daemon
+                .message(&id)
+                .unwrap()
+                .note
+                .unwrap_or_default()
+                .starts_with("Typed while it worked")
+        );
     });
 }
 

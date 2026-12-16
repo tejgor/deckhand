@@ -1595,8 +1595,8 @@ mod tests {
         let collapsed: HashSet<String> = ["p".to_owned()].into_iter().collect();
         let narrow_row =
             |width: usize| texts(rows_of(&pair[..1], &pair, width, Some(&collapsed), Some(&installed)))[0].clone();
-        assert_eq!(narrow_row(30), "  1 ● parent session  ▸ +1 ↑ ✶");
-        assert_eq!(narrow_row(17), "  1 ● par… ▸ +1 ✶");
+        assert_eq!(narrow_row(30), "  1 ● parent session    ▸1 ↑ ✶");
+        assert_eq!(narrow_row(17), "  1 ● par… ▸1 ↑ ✶");
         // Without versions nothing changes.
         assert_eq!(
             texts(rows_of(&sessions[..1], &sessions, 31, None, None))[0],

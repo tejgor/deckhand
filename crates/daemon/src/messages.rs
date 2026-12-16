@@ -227,9 +227,7 @@ impl MessageTurn {
 #[derive(Debug, PartialEq, Eq)]
 enum Hold {
     /// The next message can be typed in; `mid_turn`: while the target works on a turn (`send --now`).
-    Ready {
-        mid_turn: bool,
-    },
+    Ready { mid_turn: bool },
     /// Held: why (`None`: a short wait, a typing pause or a screen settling, that keeps the reason shown), and when to
     /// look again at the latest (an event, activity, a signal, Enter, running, may look sooner).
     Held {
@@ -1246,7 +1244,9 @@ impl Daemon {
             }
             worker.inbox.delivering.set(false);
             if mid_turn {
-                daemon.log(&format!("delivered message {id} to {target} while it works")).await;
+                daemon
+                    .log(&format!("delivered message {id} to {target} while it works"))
+                    .await;
                 return;
             }
             let wait = daemon.messages.borrow().turn_start_wait;

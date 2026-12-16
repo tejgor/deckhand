@@ -13,7 +13,7 @@ Notable changes to Deckhand, newest first. The format follows [Keep a Changelog]
 ### Changed
 
 - **The orchestrator's `◎` follows its name**: in the session list an orchestrator is marked `Rework auth ◎` instead of `◎ Rework auth`, so its name starts where any top-level session's does instead of one level in, and its sub-sessions indent as under any parent. See [Sidebar](docs/keys.md#sidebar).
-- **The `▾` / `▸` follows the title**: on a session with sub-sessions it now sits after the title, beside its `+N`, instead of before the status glyph, so every status glyph and title of a level start in the same column and a sub-session's `↳` starts under its parent's title. See [Sessions and sub-sessions](docs/features.md#sessions-and-sub-sessions).
+- **The `▾` / `▸` follows the title, with the hidden count**: on a session with sub-sessions it now sits after the title instead of before the status glyph, joined with how many it hides (`▸3`, `▾1`, a lone `▾`; it replaces the `+N`), so every status glyph and title of a level start in the same column and a sub-session's `↳` starts under its parent's title. See [Sessions and sub-sessions](docs/features.md#sessions-and-sub-sessions).
 - **Sub-sessions leave the list only when you press `c`**: under a parent hiding its exited or done sub-sessions, one that exits or that you mark done stays listed until the next `c`, which hides those first and keeps the step. One that comes back (resumed, or needing you) still shows at once. See [Sessions and sub-sessions](docs/features.md#sessions-and-sub-sessions).
 - **Mark unread is now `u`**: marking a finished reply unread or read again uses lowercase `u` instead of `U` (no Shift). See [Keys](docs/keys.md#session-list).
 

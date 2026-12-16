@@ -62,8 +62,9 @@ pub enum RowRole {
     Done,
     #[serde(rename = "count")]
     Count,
-    /// Not in the TS: `▾` / `▸` on a row with sub-sessions (expanded / collapsed, `c`), before its `+N`: after the title,
-    /// so every row's status glyph and title start in the same column. Never dropped for room.
+    /// Not in the TS: `▾` / `▸` on a row with sub-sessions (expanded / collapsed, `c`) with how many of them it hides
+    /// (`▸3`, `▾1`, `▾`): after the title, so every row's status glyph and title start in the same column. Never
+    /// dropped for room. (It took the place of the `+N` count.)
     #[serde(rename = "fold")]
     Fold,
     /// Not in the TS: `2/3 in` on a worktree's row: how many of the worktrees stacked directly on it are merged into
@@ -502,6 +503,16 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
             .then(|| part(format!(" {ORCHESTRATOR_MARKER}"), RowRole::Role));
         let role_width = role_part.as_ref().map_or(0, |part| jlen(&part.text));
         // Not in the TS: the ▾ ▸ after the title, with its gap: never dropped, so the indent leaves room for it.
+        // Not in the TS: ▸ ▾ and how many sub-sessions it hides, as one token after the title (`▸3`, `▾1`, `▾`).
+        let fold = has_children.then(|| {
+            let glyph = if collapsed { "▸" } else { "▾" };
+            if child_count > 0 {
+                format!("{glyph}{child_count}")
+            } else {
+                glyph.to_owned()
+            }
+        });
+        // The glyph is never dropped, so the indent leaves room for it (and its gap); its count may give way below.
         let fold_width = if has_children { 2 } else { 0 };
         let room = width
             - parts_width(&prefix)
@@ -546,12 +557,8 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         {
             suffix.push(part(format!("{merged}/{total} in"), RowRole::Integrated));
         }
-        // Not in the TS: ▾ ▸ after the title, with the count of what it hides.
-        if has_children {
-            suffix.push(part(if collapsed { "▸" } else { "▾" }, RowRole::Fold));
-        }
-        if child_count > 0 {
-            suffix.push(part(format!("+{child_count}"), RowRole::Count));
+        if let Some(fold) = fold {
+            suffix.push(part(fold, RowRole::Fold));
         }
         if session_outdated(session, installed_for(input.installed_versions, session)) {
             suffix.push(part(OUTDATED_MARKER, RowRole::Outdated));
@@ -566,6 +573,14 @@ pub fn sidebar_rows(input: &SidebarRowsInput<'_>) -> Vec<SidebarRow> {
         for role in DROP_ORDER {
             if width - prefix_width - 1 - suffix_width(&suffix) >= min_title {
                 break;
+            }
+            // Not in the TS: the count's turn is the ▸ ▾'s number (`▸3` → `▸`), where the `+N` it replaced went; the
+            // glyph itself is never dropped.
+            if role == RowRole::Count {
+                if let Some(fold) = suffix.iter_mut().find(|part| part.role == RowRole::Fold) {
+                    fold.text = fold.text.chars().take(1).collect();
+                }
+                continue;
             }
             if let Some(at) = suffix.iter().position(|part| part.role == role) {
                 suffix.remove(at);
@@ -1979,8 +1994,8 @@ mod tests {
             },
         );
         assert_eq!(collapsed[0], "  1 ● p0        ! ▾ ✶");
-        // p2 (collapsed, merged) takes its full step and drops its +3 count and ✓. At depth 4 a full step would leave
-        // no title, so the row keeps the old two columns a level and the title gets what is left.
+        // p2 (collapsed, merged) takes its full step and drops its ✓ and its ▸3's count (the glyph stays). At depth 4 a
+        // full step would leave no title, so the row keeps the old two columns a level and the title gets what is left.
         assert_eq!(collapsed[2], "  3       ↳ ● p2  ▸ ✶");
         // The ▸ after the title is never dropped: the indent leaves room for it.
         assert_eq!(collapsed[4], "  5         ↳ ● p ▸ ✶");
@@ -2362,7 +2377,7 @@ mod tests {
         assert!(tree(SessionFilter::Active, &[]).is_empty());
         assert!(tree(SessionFilter::Active, &["parent"]).is_empty());
         assert_eq!(tree(SessionFilter::Archived, &[]), ["▾"]);
-        assert_eq!(tree(SessionFilter::All, &["parent"]), ["▸", "+1"]);
+        assert_eq!(tree(SessionFilter::All, &["parent"]), ["▸1"]);
         assert_eq!(location_text(&parent, &all, None, None), "⎇ feat/auth");
         let unarchived = SessionRecord {
             archived_at: None,
