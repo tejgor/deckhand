@@ -361,6 +361,7 @@ fn daemon_features_operate_in_isolated_state_with_fake_agents() {
     global_worktree_settings_and_create_pr(&ctx);
     settings_reads_sources_and_saves_single_keys(&ctx);
     claude_and_pi_launch_with_exact_native_ids(&ctx, &mut daemon);
+    a_launch_model_is_passed_where_the_agent_would_lose_it(&ctx);
     sessions_in_one_worktree_share_one_dev(&ctx);
     named_dev_processes_run_side_by_side(&ctx);
     sessions_in_one_worktree_share_one_terminal_and_lazygit(&ctx);
@@ -1018,6 +1019,88 @@ fn settings_reads_sources_and_saves_single_keys(c: &Ctx) {
     fs::remove_file(c.root.join("notes.txt")).unwrap();
     fs::write(c.root.join("deckhand.json"), "{}").unwrap();
     c.set_defaults(None);
+}
+
+// Not in the TS: a session's launch model and effort are kept on its record and passed as each agent's flags: at its
+// first launch, and on a resume only what the agent would otherwise lose (Claude keeps its model, not its effort).
+fn a_launch_model_is_passed_where_the_agent_would_lose_it(c: &Ctx) {
+    let input = |title: &str, program: &str, extra: Value| {
+        let mut input = json!({"title": title, "program": program, "cwd": c.root, "repoRoot": c.root, "cols": 80, "rows": 24, "worktreeMode": "none"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"type": "create", "input": input})
+    };
+    let pair = |args: &[String], flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].clone());
+    let claude = c.ok(input(
+        "model-claude",
+        "claude",
+        json!({"model": "sonnet", "effort": "low"}),
+    ));
+    let id = id_of(&claude);
+    assert_eq!(
+        (claude["model"].as_str(), claude["effort"].as_str()),
+        (Some("sonnet"), Some("low"))
+    );
+    c.wait(&id, |s| {
+        s["status"] == "running" && s["attention"]["event"] == "SessionStart"
+    });
+    let args = strings(&c.trace(&id).unwrap()["args"]);
+    assert_eq!(
+        (pair(&args, "--model"), pair(&args, "--effort")),
+        (Some("sonnet".into()), Some("low".into()))
+    );
+    // Kept through a restart of the record: state.json holds both.
+    let stored = c.load_state()["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (stored["model"].as_str(), stored["effort"].as_str()),
+        (Some("sonnet"), Some("low"))
+    );
+    c.kill_and_wait(&id);
+    let resumed = c.relaunch(&id, "resume");
+    assert_eq!(resumed[0], "--resume");
+    assert_eq!(
+        (pair(&resumed, "--model"), pair(&resumed, "--effort")),
+        (None, Some("low".into()))
+    );
+    // A fresh conversation (S) is a new launch: both again.
+    c.kill_and_wait(&id);
+    let fresh = c.relaunch(&id, "fresh");
+    assert_eq!(
+        (pair(&fresh, "--model"), pair(&fresh, "--effort")),
+        (Some("sonnet".into()), Some("low".into()))
+    );
+    c.kill_and_wait(&id);
+    // Codex takes its model as -m.
+    let codex = c.ok(input("model-codex", "codex", json!({"model": "gpt-6-luna"})));
+    let codex_id = id_of(&codex);
+    let launched = wf(|| c.trace(&codex_id), |t| t.is_some()).expect("trace");
+    assert_eq!(pair(&strings(&launched["args"]), "-m"), Some("gpt-6-luna".into()));
+    c.ok(json!({"type": "kill", "sessionId": codex_id}));
+    // Refused before anything starts: an effort Codex takes none of, a model that reads as a flag, text that isn't.
+    assert_rejects(
+        c.call(input("bad", "codex", json!({"effort": "high"}))),
+        &["Codex takes no effort level"],
+    );
+    assert_rejects(
+        c.call(input(
+            "bad",
+            "claude",
+            json!({"model": "--dangerously-skip-permissions"}),
+        )),
+        &["cannot start with -"],
+    );
+    assert_rejects(
+        c.call(input("bad", "claude", json!({"model": 5}))),
+        &["The model must be text"],
+    );
 }
 
 // ported from tests/daemonFeatures.test.ts: Claude and Pi launch with exact native IDs; forks never type into Pi; legacy refs still resume

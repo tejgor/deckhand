@@ -31,10 +31,10 @@ pub const AGY_TOOL_NOTE: &str = "In Antigravity, run these through the `deckhand
 /// The most an always-loaded text may be, in bytes (about 60 tokens).
 pub const ALWAYS_LOADED_BUDGET: usize = 240;
 
-/// The most [`GUIDE`] may be, in bytes (about 530 tokens): it is read only when an agent takes a Deckhand action (or
-/// answers a message), so it can be clear rather than terse, with exact forms rather than pointers; details belong in
-/// each command's `--help`.
-pub const GUIDE_BUDGET: usize = 2200;
+/// The most [`GUIDE`] may be, in bytes (about 580 tokens; 2200 until `--model`/`--effort` came): it is read only when
+/// an agent takes a Deckhand action (or answers a message), so it can be clear rather than terse, with exact forms
+/// rather than pointers; details belong in each command's `--help`.
+pub const GUIDE_BUDGET: usize = 2400;
 
 /// `deckhand guide`: the full guide, and the skill's body.
 pub const GUIDE: &str = "\
@@ -44,13 +44,15 @@ Take Deckhand actions only when the user asks, with one exception: when a messag
 with deckhand reply. Never start or end sessions or move tasks unasked. Merges and worktree deletions stay with the
 user.
 
-deckhand new --title <t> --prompt <brief> [--agent claude|codex|pi|agy] [--task <id>] [--parent <id>]
-  [--worktree new|same|none|<path>] [--base <branch>] [--flat] [--top-level] [--fork] [--draft]
+deckhand new --title <t> --prompt <brief> [--agent claude|codex|pi|agy] [--model <m>] [--effort <e>]
+  [--task <id>] [--parent <id>] [--worktree new|same|none|<path>] [--base <branch>] [--flat] [--top-level] [--fork]
+  [--draft]
   Starts a sub-session of this one in a new worktree, stacked on this branch (--flat: not). --worktree same: this
   worktree; none: the main checkout. --top-level: a sibling; --parent: under a session below you. Its
   prompt is sent at once (--draft: typed for the user to send). It knows nothing of this chat unless --fork: brief
   it fully (context, constraints, what done is). --task: it works on that line, ticked when merged or done.
   Always pass --title: 2-4 words naming the work (\"Fix login redirect\"), not a sentence.
+  --model/--effort only as the user asks; names: deckhand models.
 deckhand ls  your tree, who you can message (* is you)
 deckhand kill <id>  ends a session below you; deckhand remove <id> takes an ended one off the list
 

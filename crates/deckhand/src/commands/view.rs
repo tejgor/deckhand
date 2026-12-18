@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use std::collections::{HashMap, HashSet};
 
+use deckhand_core::agent_model::agent_with_model;
 use deckhand_core::jsstr::{js_len, js_pad_end};
 use deckhand_core::sidebar_model::{ORCHESTRATOR_MARKER, status_words};
 use deckhand_core::task_list::{Line, TaskList};
@@ -86,13 +87,22 @@ pub fn session_table(sessions: &[&SessionRecord], list: &TaskList, caller: Optio
                 .as_deref()
                 .map_or_else(|| "-".to_owned(), |parent| short_id(parent).to_owned()),
             status_words(session).to_owned(),
-            session.program.to_string(),
+            agent_text(session),
             session_path(session).to_owned(),
             worktree_text(session),
             task_text(list, session),
         ]);
     }
     table(&rows)
+}
+
+/// The agent column: the agent, then its launch model and effort when given (`claude (opus, high)`).
+fn agent_text(session: &SessionRecord) -> String {
+    agent_with_model(
+        session.program.as_str(),
+        session.model.as_deref(),
+        session.effort.as_deref(),
+    )
 }
 
 /// The task column: the line `session` is on.
@@ -138,7 +148,7 @@ pub fn tree_table(root: &SessionRecord, sessions: &[&SessionRecord], list: &Task
             if session.id == caller { "*" } else { "" }.to_owned(),
             short_id(&session.id).to_owned(),
             status_words(session).to_owned(),
-            session.program.to_string(),
+            agent_text(session),
             format!("{}{}", "  ".repeat(depth), marked_title(session)),
             worktree_text(session),
             task_text(list, session),
@@ -320,7 +330,7 @@ pub fn started(session: &SessionRecord, prompt: Option<bool>) -> String {
         "Started {parent} {}: {}\n  {} in {place}{prompt}",
         short_id(&session.id),
         session_path(session),
-        session.program
+        agent_text(session)
     )
 }
 
@@ -491,6 +501,18 @@ mod tests {
              9f8e7d6c  1a2b3c4d  starting  codex   Fix auth / tests  checkout"
         );
         assert_eq!(session_table(&[], &list, None), "No sessions in this repository.");
+    }
+
+    #[test]
+    fn ls_names_a_sessions_launch_model_and_effort_after_its_agent() {
+        let lead = session(json!({"pathTitle": "Fix auth", "model": "sonnet", "effort": "low"}));
+        let child = session(json!({
+            "id": "9f8e7d6c-1111", "title": "tests", "pathTitle": "Fix auth / tests", "program": "codex",
+            "parentSessionId": lead.id, "model": "gpt-6-luna",
+        }));
+        let table = session_table(&[&lead, &child], &TaskList::parse(""), None);
+        assert!(table.contains("  claude (sonnet, low)  "), "{table}");
+        assert!(table.contains("  codex (gpt-6-luna)  "), "{table}");
     }
 
     #[test]

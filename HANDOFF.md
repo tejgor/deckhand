@@ -458,6 +458,30 @@ Cross-directory forks (why Codex forks stay in the parent's worktree):
 - Pi (1.0.2, read from the installed package's `dist/main.js` and `dist/core/session-manager.js`, not run): `--fork <arg>` uses a path as is; an ID is looked up in the cwd's project, then across every project (`SessionManager.listAll`). `SessionManager.forkFrom(source, cwd)` copies the entries into a new file in the target cwd's project, and `--session-id` later finds it there. So Pi forks work from another worktree.
 - Codex (0.157, from `codex fork --help` and strings in the installed binary; not run): sessions are rollout files under `$CODEX_HOME/sessions/%Y/%m/%d`, found by ID regardless of cwd. But resuming or forking a session recorded in another directory goes through the TUI's `cwd_prompt` (*Use session directory (…) / Use current directory (…)*, with *Always use …* stored as `tui.resume_cwd`), so a cross-directory fork could prompt or run in the parent's directory. That could not be established without a real run, so `forksAcrossDirectories` is false: the create form shows the fork staying in the parent's worktree (`tab` does nothing, a note says so) and the daemon refuses other modes. Its exit hint is the same `To continue this session, run: codex resume <id>`, naming the current thread.
 
+### Launch model and effort (`crates/core/src/agent_model.rs`)
+
+A session may be created with a `model` and an `effort` (`deckhand new --model/--effort`, a plan's `model`/`effort`; the `n`/`N` form sets none, to keep it small). Both are stored on the record and passed at launches by `model_args(program, plan, model, effort)`, placed before `first_message_args` at both launch sites (`finish_create_session`, `restart_session`) so a prompt flag never takes them as its text. Nothing given passes nothing: the agent's own default.
+
+| | model flag | effort flag | levels |
+| --- | --- | --- | --- |
+| Claude | `--model` | `--effort` | low, medium, high, xhigh, max |
+| Codex | `-m` (after `resume <id>` / `fork <id>`, which accept it) | none: only a deprecated `-c` config key, so Deckhand refuses an effort | |
+| Pi | `--model` | `--thinking` | off, minimal, low, medium, high, xhigh, max |
+| Antigravity | `--model` | `--effort` | none, low, medium, high, xhigh, max |
+
+A `New` or `Fork` plan passes both (first launch, `S`, a re-fork, `s` on a session that never started). A `Resume` plan passes only what the agent would otherwise lose, from probes on 2026-12-16 (Claude Code 2.1.347, Codex 0.177.4, Pi 1.10.0, agy 1.5.31; headless runs reading each agent's session store):
+
+- Claude keeps the model it was saved on (`--resume`, also documented, and `--fork-session` keeps the parent's): the model is not passed, so a `/model` switch survives. `--effort` does not persist (docs): passed.
+- Codex falls back to `config.toml`'s model on `codex exec resume` and warns (*This session was recorded with model `<launch model>` but is resuming with `<config.toml model>`*): passed. A Codex fork created without a model takes its source's `model` (daemon, `create_session_checked`'s record), since Codex starts a fork on its configured default too.
+- Pi keeps both model and thinking level (`--session-id`; a `--fork … --model` overrides the copied model): neither passed. A Pi extension can set the level at startup over `--thinking` (`pi.setThinkingLevel`); with `--no-extensions` the passed level held.
+- Antigravity falls back to its default (the conversation records *changed `Model Selection` from <launch model> to <default model>*), and its effort is part of the model selection: both passed.
+
+Checks (`check_model`, run by `deckhand new`'s `create_input`, `plan check`/`apply` per entry against its resolved agent, and the daemon's `create_session_checked`): a model is non-empty, at most 128 bytes, does not start with `-`, has no whitespace or control characters (it becomes one argv word); an effort is one of the agent's levels, never for Codex; Pi refuses an effort with a `model:<level>` name, and Antigravity one with a name ending in a level (agy refuses `--model gemini-4-neon-high --effort low` itself, exit 1). `model_args` skips any value that fails them (a hand-edited record). The flags are not gated on the agent's `--help`: the user asked for them, so an agent too old for one fails loudly at launch instead of running on another model.
+
+Checked end to end on 2026-12-16 with the dev build and the real agents (`deckhand new --model … --effort …` in the dev sandbox, `restart` `resume`, then a message for a new turn): Claude launched `--model haiku --effort low … -- <prompt>` and its transcript shows `claude-haiku-5-5`; resumed as `--resume <id> … --effort low` (no `--model`), its next turn stayed on haiku. Codex launched with `-m gpt-6-luna`, resumed as `codex resume <id> … -m gpt-6-luna`, and both turns' `turn_context` say `gpt-6-luna` (not `config.toml`'s model). Antigravity's TUI was not run.
+
+`deckhand models [--agent]` (`crates/deckhand/src/commands/models.rs`, no daemon, also in `AGENT_WORDS` for Codex's tool) prints `pi --list-models` as `provider/model`, `agy models` (`id<TAB>label`, levelled names only, though a base name such as `gemini-4-neon` works with `--effort`), Claude Code's documented aliases (it has no listing command) and a note for Codex (none either), each run bounded by `run_bounded` (30 s); a non-zero exit is reported as no list, and only rows of pi's table (under its `provider model` header, with its column count) count, since stderr is merged in.
+
 ### Agent versions and updates (`crates/core/src/agent_versions.rs`, `crates/sys/src/agent_version_check.rs`, `crates/ui/src/flows/agents.rs`)
 
 | | `--version` prints | latest (npm `latest` dist-tag) | update command |
@@ -484,8 +508,9 @@ The state directory's files are listed in [docs/architecture.md](docs/architectu
 - Workspaces are not persisted (derived by `workspaceKey`); worktree records are (`worktrees` in `state.json`).
 - Files beside `state.json` that older versions never read, on purpose: `messages.json` (*Messages between sessions*), `plans.json` (*The orchestrator*), and under `notes/` the list, line notes, briefs, session notes, scratchpads and the migration marker `work-items-migrated.json` (*Work items*). A key in state.json would be dropped when an older Deckhand rewrites it.
 
-Protocol: NDJSON; current version **v67** (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`, also sent by every worker in its `Hello`). Bump it on any request/response shape change. History (v44 on are the port's own; see the history of `crates/protocol` for v44–v46):
+Protocol: NDJSON; current version **v69** (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`, also sent by every worker in its `Hello`). Bump it on any request/response shape change. History (v44 on are the port's own; see the history of `crates/protocol` for v44–v46):
 
+- v69: launch model and effort: `CreateSessionInput.model`/`effort`, `SessionRecord.model`/`effort`, `PlanSession.model`/`effort`, `PlanSummaryEntry.model`/`effort`
 - v68: messages typed in mid-turn: `send-message` `now`, `MessageRecord.now`
 - v67: Antigravity: `ProgramKey` `agy`, and `AgentVersions.agy`
 - v66: why a held message waits: `MessageRecord.heldReason` (`HeldReason {kind, until}`)
@@ -533,6 +558,7 @@ Protocol: NDJSON; current version **v67** (`PROTOCOL_VERSION` in `crates/protoco
 - `firstMessage` (`create`'s `prompt`: sent as the agent's first message on its first launch only; never cleared)
 - `parentSessionId`, `subSessionKind`, `forkedFromSessionId`, `forkedFromAgentSessionRef`, `sidebarOrder`
 - `role` (`orchestrator`), `spawnedBySessionId` (who started it with a `deckhand` command or plan; a record only)
+- `model`, `effort` (what `create` was asked to launch it with: `deckhand new --model/--effort`, a plan's; never changed after, so an in-session `/model` switch is not reflected)
 - never `notes`, `notesFile`, `pathTitle`, `interruptedWhile` or (but for the exception above) `attention.reason` (projections or in-memory); a stored `sharedNotes` is dropped
 
 ## IPC request/event types

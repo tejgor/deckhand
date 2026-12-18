@@ -628,6 +628,9 @@ pub fn submit_create(app: &mut App, existing_worktree_path: Option<String>, proj
         submit: None,
         stacked,
         role: None,
+        // The form picks no model: the agent's own default.
+        model: None,
+        effort: None,
     };
     let reply = client.create_session(input);
     let task = app.dispatch().spawn(reply, |app: &mut App, result| {

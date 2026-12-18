@@ -218,6 +218,8 @@ pub fn plan_session_input(
         submit: None,
         stacked: (new && session.flat == Some(true)).then_some(false),
         role: None,
+        model: session.model.clone(),
+        effort: session.effort.clone(),
     }
 }
 
@@ -981,6 +983,8 @@ impl Daemon {
             submit: None,
             stacked: None,
             role: Some(SessionRole::Orchestrator),
+            model: None,
+            effort: None,
         };
         let session = self.create_session(input).await?;
         let line_id = match self.ensure_session_line(&session).await {
@@ -1816,6 +1820,8 @@ mod tests {
             base: Some("main".into()),
             flat: Some(true),
             task: Some("t1".into()),
+            model: Some("gpt-6-luna".into()),
+            effort: None,
         };
         let mut parent = (*session("p", "/repo", "/wt/p")).clone();
         parent.id = "p".into();
@@ -1840,6 +1846,8 @@ mod tests {
             )
         );
         assert_eq!(new.task_id.as_deref(), Some("t1"));
+        // The plan's model is the session's launch model.
+        assert_eq!((new.model.as_deref(), new.effort), (Some("gpt-6-luna"), None));
         let same = plan_session_input(&plan_session(PlanWorktree::Same), Some(&parent), "/repo");
         assert_eq!(
             (same.cwd.as_str(), same.worktree_mode, same.base_branch, same.stacked),

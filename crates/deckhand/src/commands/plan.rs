@@ -1,5 +1,6 @@
 //! What the commands send, worked out from their arguments and what the daemon said (no I/O here).
 
+use deckhand_core::agent_model::check_model;
 use deckhand_core::error::DhError;
 use deckhand_core::jsstr::js_len;
 use deckhand_core::session_order::sort_sessions_for_sidebar;
@@ -77,6 +78,7 @@ pub fn create_input(args: &NewArgs, cx: &NewContext<'_>) -> Result<CreateSession
             .or(cx.default_agent)
             .unwrap_or(ProgramKey::Claude),
     };
+    check_model(program, args.model.as_deref(), args.effort.as_deref()).map_err(DhError::msg)?;
     let kind = args.fork.then_some(SubSessionKind::Forked);
     let repo_root = cx
         .parent
@@ -138,6 +140,8 @@ pub fn create_input(args: &NewArgs, cx: &NewContext<'_>) -> Result<CreateSession
         // Absent: the daemon stacks a sub-session's new worktree on its parent's where it can.
         stacked: (args.flat && worktree_mode == WorktreeMode::New).then_some(false),
         role: None,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
     })
 }
 
@@ -389,8 +393,59 @@ mod tests {
                 submit: None,
                 stacked: None,
                 role: None,
+                model: None,
+                effort: None,
             }
         );
+    }
+
+    #[test]
+    fn a_model_and_effort_go_to_the_daemon_as_given() {
+        let caller = in_worktree("lead", "claude");
+        let sessions = [caller.clone()];
+        let args = NewArgs {
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+            ..prompt("Write the tests.")
+        };
+        let input = create_input(&args, &cx(Some(&caller), &sessions)).expect("input");
+        assert_eq!(
+            (input.model.as_deref(), input.effort.as_deref()),
+            (Some("sonnet"), Some("low"))
+        );
+    }
+
+    #[test]
+    fn an_effort_is_checked_against_the_agent_the_session_gets() {
+        // The caller's agent is Codex, which takes no effort from Deckhand: refused before the daemon is asked.
+        let caller = in_worktree("lead", "codex");
+        let sessions = [caller.clone()];
+        let args = NewArgs {
+            effort: Some("high".into()),
+            ..prompt("Write the tests.")
+        };
+        let error = create_input(&args, &cx(Some(&caller), &sessions)).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            "Codex takes no effort level from Deckhand; leave the effort out"
+        );
+        // The same effort is fine once --agent picks Claude.
+        let args = NewArgs {
+            agent: Some(ProgramKey::Claude),
+            ..args
+        };
+        assert!(create_input(&args, &cx(Some(&caller), &sessions)).is_ok());
+    }
+
+    #[test]
+    fn a_model_that_reads_as_a_flag_is_refused() {
+        let caller = in_worktree("lead", "claude");
+        let sessions = [caller.clone()];
+        let args = NewArgs {
+            model: Some("--dangerously-skip-permissions".into()),
+            ..prompt("Write the tests.")
+        };
+        assert!(create_input(&args, &cx(Some(&caller), &sessions)).is_err());
     }
 
     #[test]

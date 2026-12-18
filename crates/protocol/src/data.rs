@@ -492,6 +492,11 @@ pub struct SessionRecord {
     pub spawned_by_session_id: Option<String>,
     /// Not in the TS: the session's role (an orchestrator, one per idea); persisted.
     pub role: Option<SessionRole>,
+    /// Not in the TS: the model the session was created to launch on, passed at launches as `agent_model` decides
+    /// (an in-session switch is not reflected); persisted.
+    pub model: Option<String>,
+    /// Not in the TS: the effort it was created to launch with (Pi: thinking level); persisted.
+    pub effort: Option<String>,
     /// Keys this version does not know (kept, as the TS spreads keep them).
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
@@ -953,6 +958,11 @@ pub struct CreateSessionInput {
     /// Not in the TS: the session's role. An orchestrator is a top-level Claude session without a worktree, one per
     /// idea; its title defaults to `Orchestrator`.
     pub role: Option<SessionRole>,
+    /// Not in the TS: the model to launch the agent on (`deckhand new --model`, a plan's `model`); absent: the agent's
+    /// own default.
+    pub model: Option<String>,
+    /// Not in the TS: the effort (Pi: thinking level) to launch the agent with; absent: the agent's own default.
+    pub effort: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1466,6 +1476,9 @@ pub struct PlanSession {
     pub base: Option<String>,
     pub flat: Option<bool>,
     pub task: Option<String>,
+    /// Not in the TS: the model and effort to launch it with (absent in plans saved before them).
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// One line of parked work in an orchestrator plan: under the idea's line (in a plan run by hand, the backlog).
@@ -1499,6 +1512,9 @@ pub struct PlanSummaryEntry {
     /// 0 for a root of the shown tree (top-level, or under an existing session), else its parent entry's depth + 1.
     pub depth: u32,
     pub agent: ProgramKey,
+    /// Not in the TS: the model and effort it launches with, when the plan names them.
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub worktree: PlanWorktree,
     /// The parent when it is an entry of the plan.
     pub parent_key: Option<String>,

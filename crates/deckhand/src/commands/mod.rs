@@ -8,6 +8,7 @@
 //! Parsing is [`args`], the requests [`plan`], the output [`view`].
 
 pub mod args;
+pub mod models;
 pub mod plan;
 pub mod view;
 
@@ -73,6 +74,14 @@ pub async fn run(args: &[String]) -> Result<ExitCode, DhError> {
     match action {
         Action::Help(usage) => print_line(usage),
         Action::Guide => print_line(GUIDE.trim_end()),
+        Action::Models { agent } => {
+            let lists = models::models(agent).await;
+            if json {
+                print_json(&lists)?;
+            } else {
+                print_line(&models::models_text(&lists));
+            }
+        }
         action => {
             let (updates, receiver) = mpsc::unbounded_channel();
             let handlers = LiveClientHandlers {
@@ -180,7 +189,7 @@ impl Cx {
             Action::PlanCheck(source) => self.plan_check(&source).await,
             Action::PlanApply(source) => self.plan_apply(&source).await,
             Action::Do { idea, title } => self.hand_to_orchestrator(given(&idea)?, title.as_deref()).await,
-            Action::Help(_) | Action::Guide => Ok(()),
+            Action::Help(_) | Action::Guide | Action::Models { .. } => Ok(()),
         }
     }
 

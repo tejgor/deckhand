@@ -24,6 +24,7 @@ use deckhand_protocol::data::{
 };
 use serde_json::{Map, Value};
 
+use crate::agent_model::{agent_with_model, check_model};
 use crate::jsstr::{js_collapse_whitespace, js_len, js_trim};
 use crate::notes::{MAX_NOTES_CHARS, MAX_NOTES_LABEL};
 
@@ -35,7 +36,7 @@ pub const PLAN_KEYS: &[&str] = &["sessions", "tasks", "brief"];
 
 /// The keys a plan session may have.
 pub const SESSION_KEYS: &[&str] = &[
-    "key", "title", "prompt", "agent", "parent", "worktree", "base", "flat", "task",
+    "key", "title", "prompt", "agent", "model", "effort", "parent", "worktree", "base", "flat", "task",
 ];
 
 /// The keys a plan task may have.
@@ -86,6 +87,8 @@ struct Entry {
     title: Option<String>,
     prompt: Option<String>,
     agent: Option<ProgramKey>,
+    model: Option<String>,
+    effort: Option<String>,
     parent: Option<String>,
     worktree: Option<PlanWorktree>,
     base: Option<String>,
@@ -98,6 +101,14 @@ struct Entry {
 enum Named {
     Entry(usize),
     Session(String),
+}
+
+/// `text` with its first letter lowered, to follow an entry's label (`sessions[0] (auth): the model …`).
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_lowercase().chain(chars).collect())
 }
 
 /// `sessions[1] (tokens)`.
@@ -212,6 +223,8 @@ fn read_session(index: usize, value: &Value, problems: &mut Vec<String>) -> Entr
         title,
         prompt,
         agent,
+        model: text_field(object, "model", &at, problems),
+        effort: text_field(object, "effort", &at, problems),
         parent: text_field(object, "parent", &at, problems).filter(|parent| !parent.is_empty()),
         worktree,
         base: text_field(object, "base", &at, problems).filter(|base| !base.is_empty()),
@@ -288,6 +301,13 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
         .enumerate()
         .map(|(index, value)| read_session(index, value, &mut problems))
         .collect();
+    // A model and effort are checked against the agent the session gets (its own, else the repository's default).
+    for entry in &entries {
+        let agent = entry.agent.unwrap_or(cx.default_agent.unwrap_or(ProgramKey::Claude));
+        if let Err(problem) = check_model(agent, entry.model.as_deref(), entry.effort.as_deref()) {
+            problems.push(format!("{}: {}", entry.label, lower_first(&problem)));
+        }
+    }
     let tasks: Vec<PlanTask> = raw_tasks
         .iter()
         .enumerate()
@@ -559,6 +579,8 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
             title: title.clone(),
             depth: depths[index],
             agent,
+            model: entry.model.clone(),
+            effort: entry.effort.clone(),
             worktree,
             parent_key: match &parent {
                 Some(Named::Entry(parent)) => entries[*parent].key.clone(),
@@ -595,6 +617,8 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
             base: entry.base.clone(),
             flat: entry.flat,
             task: task.map(|(id, _)| id),
+            model: entry.model.clone(),
+            effort: entry.effort.clone(),
         });
     }
     let counts = plan_counts(sessions.len(), tasks.len());
@@ -768,7 +792,11 @@ pub fn entry_line(entry: &PlanSummaryEntry) -> PlanEntryLine {
         words.push(format!("under {parent}"));
     }
     words.push(entry_placement(entry));
-    words.push(crate::display::program_name(entry.agent).to_owned());
+    words.push(agent_with_model(
+        crate::display::program_name(entry.agent),
+        entry.model.as_deref(),
+        entry.effort.as_deref(),
+    ));
     if let Some(task) = entry.task_title.as_deref() {
         words.push(format!("task: {task}"));
     }
@@ -911,7 +939,11 @@ fn outcome_text(outcome: &PlanOutcome, path: impl Fn(&SessionRecord) -> String, 
             short_id(&session.id),
             path(session),
             created_placement(session),
-            session.program
+            agent_with_model(
+                session.program.as_str(),
+                session.model.as_deref(),
+                session.effort.as_deref()
+            )
         ));
     }
     for task in &outcome.tasks {
@@ -1075,6 +1107,65 @@ mod tests {
     }
 
     #[test]
+    fn a_sessions_model_and_effort_are_kept_and_shown_after_its_agent() {
+        let fixture = Fixture::new();
+        let valid = fixture.valid(json!({"sessions": [
+            entry("design", json!({"model": "opus", "effort": "high"})),
+            entry("edits", json!({"agent": "codex", "model": "gpt-6-luna"})),
+            entry("plain", json!({})),
+        ]}));
+        let [design, edits, plain] = &valid.plan.sessions[..] else {
+            panic!("three sessions");
+        };
+        assert_eq!(
+            (design.model.as_deref(), design.effort.as_deref()),
+            (Some("opus"), Some("high"))
+        );
+        assert_eq!(
+            (edits.model.as_deref(), edits.effort.as_deref()),
+            (Some("gpt-6-luna"), None)
+        );
+        assert_eq!((plain.model.as_deref(), plain.effort.as_deref()), (None, None));
+        let details: Vec<String> = valid
+            .summary
+            .sessions
+            .iter()
+            .map(|entry| entry_line(entry).detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "new worktree · claude (opus, high)",
+                "new worktree · codex (gpt-6-luna)",
+                "new worktree · claude"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_model_or_effort_is_checked_against_the_agent_the_session_gets() {
+        let mut fixture = Fixture::new();
+        fixture.default_agent = Some(ProgramKey::Codex);
+        let problems = fixture.problems(json!({"sessions": [
+            // The repository's default agent, Codex, takes no effort.
+            entry("a", json!({"effort": "high"})),
+            entry("b", json!({"agent": "claude", "effort": "off"})),
+            entry("c", json!({"agent": "claude", "model": "--dangerously-skip-permissions"})),
+            entry("d", json!({"agent": "claude", "model": 5})),
+            entry("e", json!({"agent": "claude", "model": "sonnet", "effort": "low"})),
+        ]}));
+        assert_eq!(
+            problems,
+            [
+                "sessions[3] (d): model must be text",
+                "sessions[0] (a): codex takes no effort level from Deckhand; leave the effort out",
+                "sessions[1] (b): unknown effort off for Claude (low, medium, high, xhigh, max)",
+                "sessions[2] (c): the model cannot start with -: --dangerously-skip-permissions",
+            ]
+        );
+    }
+
+    #[test]
     fn every_problem_is_reported_at_once_naming_its_entry() {
         let fixture = Fixture::new();
         let problems = fixture.problems(json!({
@@ -1099,7 +1190,7 @@ mod tests {
             "sessions[0]: key is required (a short name other sessions use as their parent)",
             "sessions[1] (a): title is required",
             "sessions[1] (a): prompt is required (the session's complete brief, sent as its first message)",
-            "sessions[2] (b): unknown key \"colour\" (allowed: key, title, prompt, agent, parent, worktree, base, flat, task)",
+            "sessions[2] (b): unknown key \"colour\" (allowed: key, title, prompt, agent, model, effort, parent, worktree, base, flat, task)",
             "sessions[2] (b): title is longer than 64 characters",
             "sessions[2] (b): unknown agent \"gpt\" (claude, codex, pi or agy)",
             "sessions[2] (b): unknown worktree \"copy\" (new, same or none)",

@@ -1,4 +1,4 @@
-//! Parsing `deckhand new|ls|task|step|note|send|reply|kill|remove|guide|plan|do` and their usage texts.
+//! Parsing `deckhand new|ls|task|step|note|send|reply|kill|remove|guide|models|plan|do` and their usage texts.
 //!
 //! Options take their value as the next argument or after `=` (`--title=x`), so a value may start with `-`. `--`
 //! ends the options. Every command takes `--json` and `--help` (`-h`). A long text (a prompt, details, a note, a
@@ -9,20 +9,20 @@ use deckhand_protocol::data::ProgramKey;
 
 /// The words that run one of these commands (the first argument).
 pub const COMMAND_WORDS: &[&str] = &[
-    "new", "ls", "task", "step", "note", "send", "reply", "kill", "remove", "guide", "plan", "do",
+    "new", "ls", "task", "step", "note", "send", "reply", "kill", "remove", "guide", "models", "plan", "do",
 ];
 
 /// The commands every agent may run (its guide's, and Codex's `deckhand` tool's): not the orchestrator's `plan`
 /// (Claude only) or your `do`.
 pub const AGENT_WORDS: &[&str] = &[
-    "new", "ls", "task", "step", "note", "send", "reply", "kill", "remove", "guide",
+    "new", "ls", "task", "step", "note", "send", "reply", "kill", "remove", "guide", "models",
 ];
 
 /// `deckhand new --help`.
 pub const NEW_USAGE: &str = "\
-Usage: deckhand new [--prompt <text>|-] [--draft] [--agent claude|codex|pi|agy] [--title <title>] [--task <id>]
-                    [--parent <id>] [--worktree new|same|none|<path>] [--base <branch>] [--flat] [--top-level]
-                    [--fork] [--json]
+Usage: deckhand new [--prompt <text>|-] [--draft] [--agent claude|codex|pi|agy] [--model <model>]
+                    [--effort <level>] [--title <title>] [--task <id>] [--parent <id>]
+                    [--worktree new|same|none|<path>] [--base <branch>] [--flat] [--top-level] [--fork] [--json]
 
 Starts a session. Run inside a Deckhand session, it is a sub-session of that session in a new worktree; run
 elsewhere, a top-level session of the current repository.
@@ -32,6 +32,12 @@ elsewhere, a top-level session of the current repository.
   --draft             Type the prompt into the agent's input without sending it
   --agent <agent>     claude, codex, pi or agy (Antigravity) (default: this session's agent, else the
                       repository's default agent)
+  --model <model>     The model to launch the agent on, as the agent names it: an alias or full name for
+                      Claude (opus, sonnet, claude-opus-5-5), provider/id for Pi; deckhand models lists them
+                      (default: the agent's own)
+  --effort <level>    The effort to launch it with: claude low|medium|high|xhigh|max; pi (thinking)
+                      off|minimal|low|medium|high|xhigh|max; agy none|low|medium|high|xhigh|max, with a model's
+                      base name (gemini-4-neon); not codex (default: the agent's own)
   --title <title>     The session's name: 2-4 words naming the work, not a sentence (default: the task's title,
                       else the prompt's first sentence)
   --task <id>         Start on a line from `deckhand task list` that nobody is on: the session is on it (the
@@ -174,6 +180,8 @@ or stdin (-, the default). Every problem is reported at once, and nothing is cre
   key       Unique in the plan; other sessions name it as their parent
   title     At most 64 characters; prompt: the brief, sent as the session's first message
   agent     claude, codex, pi or agy (Antigravity) (default: the repository's default agent, else claude)
+  model     The model to launch it on, and effort the effort, as for deckhand new --model and --effort
+            (default: the agent's own; deckhand models lists them)
   parent    Another session's key, an existing session's ID (or a unique prefix), or null: a sub-session of the
             orchestrator applying it (by hand: a top-level session)
   worktree  new (the default), same (its parent's worktree) or none (the repository's checkout)
@@ -204,6 +212,16 @@ Usage: deckhand guide
 
 Prints the guide to these commands for agents running in a Deckhand session.";
 
+/// `deckhand models --help`.
+pub const MODELS_USAGE: &str = "\
+Usage: deckhand models [--agent claude|codex|pi|agy] [--json]
+
+Lists the models each agent can be launched on, for deckhand new --model and a plan's model: Pi's and Antigravity's
+own lists (pi --list-models, agy models), Claude Code's aliases; Codex lists none. Needs no daemon.
+
+  --agent <agent>  Only that agent's (pi and agy are asked, which takes a few seconds)
+  --json           Print them as JSON";
+
 /// One command and whether `--json` was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -217,6 +235,10 @@ pub enum Action {
     /// `<command> --help`: print this usage.
     Help(&'static str),
     Guide,
+    /// `models`; `--agent`: only that agent's.
+    Models {
+        agent: Option<ProgramKey>,
+    },
     New(NewArgs),
     /// `ls`; `--all`: the checkout's sessions even inside a session.
     Ls {
@@ -378,6 +400,9 @@ pub struct NewArgs {
     pub prompt: Option<TextSource>,
     pub draft: bool,
     pub agent: Option<ProgramKey>,
+    /// The launch model and effort, checked against the agent once it is known (`create_input`).
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub title: Option<String>,
     pub task: Option<String>,
     /// A session ID (or a prefix of one).
@@ -389,11 +414,11 @@ pub struct NewArgs {
     pub fork: bool,
 }
 
-/// Whether a command needs the daemon (and the state directory): all but `guide` and `--help`.
+/// Whether a command needs the daemon (and the state directory): all but `guide`, `models` and `--help`.
 pub fn needs_daemon(args: &[String]) -> bool {
     !matches!(
         parse(args).map(|invocation| invocation.action),
-        Ok(Action::Guide | Action::Help(_))
+        Ok(Action::Guide | Action::Models { .. } | Action::Help(_))
     )
 }
 
@@ -570,6 +595,23 @@ pub fn parse(args: &[String]) -> Result<Invocation, DhError> {
             })
         }
         "guide" => simple(rest, GUIDE_USAGE, Action::Guide),
+        "models" => {
+            let scanned = scan(rest, &[("--agent", Kind::Value)], MODELS_USAGE)?;
+            if scanned.help {
+                return Ok(help(MODELS_USAGE));
+            }
+            none(&scanned, MODELS_USAGE)?;
+            Ok(Invocation {
+                action: Action::Models {
+                    agent: scanned
+                        .value("--agent")
+                        .as_deref()
+                        .map(|agent| parse_agent_for(agent, MODELS_USAGE))
+                        .transpose()?,
+                },
+                json: scanned.json,
+            })
+        }
         "task" => parse_task(rest),
         "step" => parse_step(rest),
         "note" => parse_note(rest),
@@ -631,11 +673,15 @@ fn simple(rest: &[String], usage: &'static str, action: Action) -> Result<Invoca
 }
 
 fn parse_agent(text: &str) -> Result<ProgramKey, DhError> {
+    parse_agent_for(text, NEW_USAGE)
+}
+
+fn parse_agent_for(text: &str, usage: &str) -> Result<ProgramKey, DhError> {
     ProgramKey::ALL
         .iter()
         .copied()
         .find(|program| program.as_str() == text)
-        .ok_or_else(|| usage_error(&format!("Unknown agent: {text} (claude, codex, pi or agy)"), NEW_USAGE))
+        .ok_or_else(|| usage_error(&format!("Unknown agent: {text} (claude, codex, pi or agy)"), usage))
 }
 
 fn parse_worktree(text: &str) -> Result<WorktreeChoice, DhError> {
@@ -653,6 +699,8 @@ fn parse_new(rest: &[String]) -> Result<Invocation, DhError> {
         ("--prompt", Kind::Value),
         ("--draft", Kind::Switch),
         ("--agent", Kind::Value),
+        ("--model", Kind::Value),
+        ("--effort", Kind::Value),
         ("--title", Kind::Value),
         ("--task", Kind::Value),
         ("--parent", Kind::Value),
@@ -681,6 +729,8 @@ fn parse_new(rest: &[String]) -> Result<Invocation, DhError> {
         prompt: option_text(&scanned, "--prompt", NEW_USAGE)?,
         draft: scanned.switch("--draft"),
         agent: scanned.value("--agent").as_deref().map(parse_agent).transpose()?,
+        model: scanned.value("--model"),
+        effort: scanned.value("--effort"),
         title,
         task: scanned.value("--task"),
         parent: scanned.value("--parent").filter(|parent| !parent.is_empty()),
@@ -968,6 +1018,8 @@ mod tests {
             "new",
             "--base=main",
             "--flat",
+            "--model",
+            "gpt-6-luna",
         ]);
         assert_eq!(
             all,
@@ -975,6 +1027,8 @@ mod tests {
                 prompt: Some(TextSource::Given("Fix the login bug.\nRun the tests.".into())),
                 draft: true,
                 agent: Some(ProgramKey::Codex),
+                model: Some("gpt-6-luna".into()),
+                effort: None,
                 title: Some("Login".into()),
                 task: Some("ab12".into()),
                 parent: Some("9f8e".into()),
@@ -987,6 +1041,7 @@ mod tests {
         );
         assert!(new(&["--fork"]).fork);
         assert!(new(&["--top-level"]).top_level);
+        assert_eq!(new(&["--effort=high"]).effort.as_deref(), Some("high"));
     }
 
     #[test]

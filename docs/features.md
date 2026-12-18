@@ -463,8 +463,9 @@ An agent in a Deckhand session can take Deckhand actions when you ask it to: "st
 | `deckhand do [--title <name>] <idea>\|-` | Starts a new [orchestrator](#the-orchestrator) for the idea, every time, named `<name>` (else after the idea); for you, not for agents |
 | `deckhand remove <id>` | Removes an exited session from the list |
 | `deckhand guide` | Prints the guide agents read (see [What agents are told](#what-agents-are-told)) |
+| `deckhand models [--agent <agent>]` | Lists the models each agent can be launched on, for `new --model` and a plan's `model`; see [Choosing the model](#choosing-the-model) |
 
-Every command takes `--json` for machine-readable output, and `deckhand <command> --help` describes it. IDs may be shortened to any unique prefix; the text output shows their first 8 characters. The commands reach the daemon as the UI does, and start it when it isn't running; `guide` and `--help` need no daemon. `deckhand help` lists them too.
+Every command takes `--json` for machine-readable output, and `deckhand <command> --help` describes it. IDs may be shortened to any unique prefix; the text output shows their first 8 characters. The commands reach the daemon as the UI does, and start it when it isn't running; `guide`, `models` and `--help` need no daemon. `deckhand help` lists them too.
 
 **Long text**: a prompt (`new --prompt`), details (`task add --details`), a note, a message, an answer or an idea can be given as `-`, and the command reads it from stdin. From a shell that is a quoted heredoc, with `EOF` alone on its last line:
 
@@ -501,11 +502,23 @@ Inside a session, `deckhand new` starts a **sub-session of the caller in a new w
 - **`--top-level`**: a top-level session instead of a sub-session.
 - **`--fork`**: forks the caller's conversation, as **⑂ Fork parent** does. It keeps the caller's agent, and a Codex fork stays in the caller's worktree (see [Sessions and sub-sessions](#sessions-and-sub-sessions)).
 - **`--agent claude|codex|pi|agy`**: by default the caller's agent (`agy` is Antigravity). Run by hand, the repository's `defaultAgent`, else Claude.
+- **`--model <model>`, `--effort <level>`**: the model and effort to launch the agent with; by default the agent's own. See [Choosing the model](#choosing-the-model).
 - **`--title <title>`**: the name, at most 64 characters, given inline. Keep it short: 2 to 4 words naming the work (`Token storage`, `Fix login redirect`), not a sentence; the guide tells agents to always pass one. By default the task's title, else the prompt's first sentence without its full stop (`Fix the login. Then test it.` is named `Fix the login`), else the agent's name (`fork` for a fork), with ` 2`, ` 3`… added while an active session of the same name and parent has it.
 - **`--base <branch>`**: where the new worktree's branch starts, instead of `worktree.branchFrom`. Only for a new worktree.
 - **`--flat`**: a new worktree that is not [stacked](#stacked-sub-sessions) on the caller's, starting from `worktree.branchFrom` and merging into the launch checkout. Only for a new worktree.
 - **`--parent <id>`**: a sub-session of that session instead of the caller: one under the caller. Run by hand, any session of the repository. Not with `--top-level` or `--fork`.
 - **`--task <id>`**: starts on a task from `deckhand task list` and links it, as `n` in the task list does, so merging or finishing the work ticks it. A prompt replaces the task's text as what the agent receives; without one, the task's text is typed as a draft, as usual. Only a top-level session or a sub-session in a new worktree can start from a task, so with any other `--worktree` the session is top-level. `--task` and `--fork` can't be combined.
+
+#### Choosing the model
+
+A session started by a command or a plan can run on a model and effort of your choosing instead of its agent's default, so a plan can put design work on Opus and routine edits on Sonnet without you switching each session by hand. Ask for it in words ("use Sonnet for the tests") and the agent passes `--model` (and `--effort`) to `deckhand new`, or `model` and `effort` in each plan session; it leaves both out otherwise. The new-session form (`n`, `N`) always uses the agent's default.
+
+- **The model** is the agent's own name for it: a Claude alias (`opus`, `sonnet`, `fable`, `haiku`, `opusplan`, …) or full name (`claude-opus-5-5`), a Codex name (`gpt-6-luna`), Pi's `provider/id` (`openai-codex/gpt-6-luna`), an Antigravity name (`gemini-4-neon-high`). `deckhand models` lists them: Pi's and Antigravity's own lists, Claude's aliases; Codex lists none.
+- **The effort**: Claude `low`, `medium`, `high`, `xhigh`, `max`; Pi's thinking level `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; Antigravity `none`, `low`, `medium`, `high`, `xhigh`, `max`. Codex takes none from Deckhand: `--effort` with it is refused. An Antigravity name already sets an effort (`gemini-4-neon-high`): for another, pass its base name (`gemini-4-neon --effort low`). Likewise Pi's `model:<level>` sets the thinking level, so it can't be combined with `--effort`.
+- **Checked before anything starts**: an unknown effort, or a model that is empty, longer than 128 characters, starts with `-` or contains spaces, is refused, naming the plan session it is in. Whether the agent knows the model is up to the agent: it says so when it starts. The flags are passed whatever the agent's version: one too old for `--model` or `--effort` refuses to start, and its screen says why.
+- **Kept when the session relaunches** (`s`, a daemon restart, a version restart): Deckhand passes again only what the agent would otherwise lose. Claude and Pi keep the model they were on, so a model you switched to inside the session (`/model`) stays; Codex and Antigravity would fall back to their default, so they get the launch model again, and a switch made inside them is undone by the relaunch. Claude's effort is passed again every launch; Pi keeps its own. `S` (a fresh conversation) and forks get both. A Codex fork of a session started on a model gets that model too.
+- **Shown** in `deckhand ls` after the agent (`claude (sonnet, low)`), in the output of `deckhand new`, and in a plan's tree.
+- A Pi extension may set the thinking level itself when Pi starts, over the one Deckhand passed.
 
 A new worktree runs setup as usual. A command can't review `deckhand.json` for you: when the repository's `deckhand.json` sets a `setupCommand` and is not trusted, setup doesn't run and the agent doesn't start. Select the session and press `s` to review the file and retry (see [Setup and actions](#setup-and-actions)).
 
@@ -580,7 +593,7 @@ An orchestrator is a session whose job is to split one idea into sessions. You s
 - **How long a plan waits**: until you answer it. If its orchestrator exits first, or is removed, the plan is dropped and the dialog closes; an orchestrator that exited is told so when it runs again. Waiting plans are kept in `plans.json` in the state directory, so they wait through a daemon restart (the orchestrator then shows exited: the answer waits in its queue until you resume it with `s`).
 - **Creating**: the idea's brief first, then the sessions, parents first, waiting for each parent's worktree so its children can stack on it; then the parked lines. If one fails, creation stops there; what was created is kept and the output says what failed.
 - **By hand**: a plan applied from a terminal has no idea: its top-level entries are top-level sessions, its tasks go to the backlog, and it can't have a `brief`.
-- **`deckhand plan check`** validates a plan and prints its tree without asking anything (from the orchestrator, under `Under ◎ <idea>:`). Plans are JSON (`deckhand guide` and the orchestrator's instructions describe it): `sessions` with `key`, `title` (2 to 4 words naming the work, not a sentence, as for parked tasks' titles), `prompt`, and optional `agent`, `parent`, `worktree` (`new`, `same` or `none`), `base`, `flat` and `task`; `tasks` with `title` and `details`; and `brief`, at most 50 000 characters.
+- **`deckhand plan check`** validates a plan and prints its tree without asking anything (from the orchestrator, under `Under ◎ <idea>:`). Plans are JSON (`deckhand guide` and the orchestrator's instructions describe it): `sessions` with `key`, `title` (2 to 4 words naming the work, not a sentence, as for parked tasks' titles), `prompt`, and optional `agent`, `model` and `effort` (as `deckhand new --model` and `--effort`, see [Choosing the model](#choosing-the-model)), `parent`, `worktree` (`new`, `same` or `none`), `base`, `flat` and `task`; `tasks` with `title` and `details`; and `brief`, at most 50 000 characters.
 
 ## Agent identity
 

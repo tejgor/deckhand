@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use deckhand_core::agent_model::{check_model, model_args};
 use deckhand_core::agent_signals::{carry_over, hooks_enabled};
 use deckhand_core::agents::{LaunchPlan, agent_spec, launch_args, new_agent_ref, relaunch_plan};
 use deckhand_core::display::session_path_names_by;
@@ -885,6 +886,17 @@ impl Daemon {
                 Err(_) => return Err(DhError::msg(format!("Unknown role {}", js_string(role)))),
             },
         };
+        // Not in the TS: a model or effort that is not text is refused, as an unknown role is.
+        let launch_text = |key: &str, name: &str| match field(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(other) => Err(DhError::msg(format!(
+                "The {name} must be text, not {}",
+                js_string(other)
+            ))),
+        };
+        let model = launch_text("model", "model")?;
+        let effort = launch_text("effort", "effort")?;
         let handoff_from_session_id = id("handoffFromSessionId");
         let sub_session_kind = field("subSessionKind").and_then(|kind| SubSessionKind::deserialize(kind).ok());
         if handoff_from_session_id.is_some() && field("subSessionKind") == Some(&json!("forked")) {
@@ -953,6 +965,8 @@ impl Daemon {
             submit: field("submit").and_then(Value::as_bool),
             stacked: field("stacked").and_then(Value::as_bool),
             role,
+            model,
+            effort,
         };
         self.create_session_checked(input, checks, spawned_by).await
     }
@@ -981,6 +995,7 @@ impl Daemon {
         checks: CreateChecks,
         spawned_by: Option<String>,
     ) -> Result<Ordered<SessionRecord>> {
+        check_model(input.program, input.model.as_deref(), input.effort.as_deref()).map_err(DhError::msg)?;
         if input.role == Some(SessionRole::Orchestrator) {
             if jsstr::js_trim(&input.title).is_empty() {
                 ORCHESTRATOR_TITLE.clone_into(&mut input.title);
@@ -1168,6 +1183,14 @@ impl Daemon {
         }
         let launch_id = uuid::Uuid::new_v4().to_string();
         let fork_ref = fork_source.as_ref().and_then(|source| source.agent_session_ref.clone());
+        // Not in the TS: a Codex fork launched without a model takes its source's (Codex starts a fork on
+        // config.toml's model, not the conversation's); Claude and Pi forks keep the parent's model themselves.
+        let model = input.model.clone().or_else(|| {
+            fork_source
+                .as_ref()
+                .filter(|_| input.program == ProgramKey::Codex)
+                .and_then(|source| source.model.clone())
+        });
         let record: SessionRecord = serde_json::from_value(json!({
             "id": session_id,
             "launchId": launch_id,
@@ -1197,6 +1220,8 @@ impl Daemon {
             "sidebarOrder": JsNumber(next_sidebar_order),
             "spawnedBySessionId": spawned_by,
             "role": input.role,
+            "model": model,
+            "effort": input.effort,
         }))?;
         let mut keys = vec![
             "id",
@@ -1237,6 +1262,12 @@ impl Daemon {
         }
         if record.role.is_some() {
             keys.push("role");
+        }
+        if record.model.is_some() {
+            keys.push("model");
+        }
+        if record.effort.is_some() {
+            keys.push("effort");
         }
         let base_session = Ordered::with_order(record, literal_order(&keys));
 
@@ -1610,6 +1641,13 @@ impl Daemon {
             )
             .await,
         );
+        // Before the first message: a prompt flag must not take a model flag as its text.
+        args.extend(model_args(
+            prepared_session.program,
+            &plan,
+            prepared_session.model.as_deref(),
+            prepared_session.effort.as_deref(),
+        ));
         args.extend(self.first_message_args(&prepared_session, &plan, true));
         prepared_session.args = Some(args.clone());
         let mut launch_session = self.require_session(session_id)?;
@@ -1973,6 +2011,12 @@ impl Daemon {
                 self.deckhand_command_args(starting.program, &starting.command, &config, starting.role)
                     .await,
             );
+            args.extend(model_args(
+                starting.program,
+                &plan,
+                starting.model.as_deref(),
+                starting.effort.as_deref(),
+            ));
             args.extend(self.first_message_args(&starting, &plan, never_started));
             starting.args = Some(args.clone());
             prepare_agent_session_ref(starting.agent_session_ref.as_ref()).await?;
