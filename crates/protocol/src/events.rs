@@ -12,8 +12,8 @@ use crate::data::{
     AgentUpdateResult, AgentVersions, AttachResult, BranchList, CandidateSizes, ChangeDiff, ChangeStageResult,
     ChangesRecord, CreatePrResult, MergePreview, MessageRecord, NoteSaveResult, OkResult, OrchestratorResult,
     PaneRecord, PendingPlan, PingResult, PlanDecision, PlanSummary, PlanWaiting, PreviewRecord, ProjectInfo,
-    PromoteNoteItemResult, SavedConfigDocument, SendMessageResult, SessionCleanupInspection, SessionRecord,
-    SessionRestartOutcome, SettingsInfo, TasksDoc, WorkNote, WorkspaceSummary, WorktreeCandidates,
+    ProjectSession, PromoteNoteItemResult, SavedConfigDocument, SendMessageResult, SessionCleanupInspection,
+    SessionRecord, SessionRestartOutcome, SettingsInfo, TasksDoc, WorkNote, WorkspaceSummary, WorktreeCandidates,
     WorktreeCleanupInspection, WorktreeDeleteResult, WorktreeInfoRecord, WorktreeMergeResult, WorktreeOverview,
 };
 use crate::order::Ordered;
@@ -211,6 +211,13 @@ pub enum ServerMessage {
     PlanSettled(PlanSettled),
     #[serde(rename = "messages-updated")]
     MessagesUpdated(MessagesUpdated),
+    /// Not in the TS: a session of any project changed, to the clients that watch projects (`watch-projects`).
+    /// Separate from `session-updated`, which a client takes as a session of its own repository.
+    #[serde(rename = "project-session-updated")]
+    ProjectSessionUpdated(Box<ProjectSession>),
+    /// Not in the TS: a session of any project was removed, to the clients that watch projects.
+    #[serde(rename = "project-session-removed")]
+    ProjectSessionRemoved(SessionRef),
     #[serde(rename = "terminal-output")]
     TerminalOutput(SessionOutput),
     #[serde(rename = "git-output")]
@@ -260,6 +267,8 @@ impl ServerMessage {
         "plan-pending",
         "plan-settled",
         "messages-updated",
+        "project-session-updated",
+        "project-session-removed",
         "terminal-output",
         "git-output",
         "dev-output",
@@ -295,6 +304,8 @@ impl ServerMessage {
             ServerMessage::PlanPending(_) => "plan-pending",
             ServerMessage::PlanSettled(_) => "plan-settled",
             ServerMessage::MessagesUpdated(_) => "messages-updated",
+            ServerMessage::ProjectSessionUpdated(_) => "project-session-updated",
+            ServerMessage::ProjectSessionRemoved(_) => "project-session-removed",
             ServerMessage::TerminalOutput(_) => "terminal-output",
             ServerMessage::GitOutput(_) => "git-output",
             ServerMessage::DevOutput(_) => "dev-output",
@@ -363,6 +374,8 @@ pub enum ResponseData {
     Message(Box<MessageRecord>),
     /// Not in the TS: `list-messages`.
     Messages(Vec<MessageRecord>),
+    /// Not in the TS: `watch-projects`.
+    ProjectSessions(Vec<ProjectSession>),
 }
 
 /// `ResponseData::decode` was given a request type the daemon does not answer with data.
@@ -420,6 +433,7 @@ impl ResponseData {
             "send-message" => ResponseData::MessageSent(Box::new(from(data)?)),
             "reply-message" | "cancel-message" => ResponseData::Message(Box::new(from(data)?)),
             "list-messages" => ResponseData::Messages(from(data)?),
+            "watch-projects" => ResponseData::ProjectSessions(from(data)?),
             "list-worktrees" => ResponseData::Worktrees(from(data)?),
             "worktree-overview" => ResponseData::WorktreeOverview(from(data)?),
             "delete-worktree" => ResponseData::WorktreeDelete(from(data)?),

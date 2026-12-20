@@ -99,6 +99,8 @@ pub struct PaneWatchDeps {
     pub interactive: bool,
     /// Terminal only (not in the TS): the shell you type into, so its records carry its styled screen.
     pub typing_shell: Option<i64>,
+    /// Preview only (not in the TS): it is the All projects screen's, not the sidebar selection's.
+    pub projects: bool,
 }
 
 /// TS: the dependencies of the `[selectedSession]` effect (the pane records reset for a new selection).
@@ -154,6 +156,8 @@ pub struct EffectState {
     pub dev: Watch<PaneWatchDeps>,
     /// The new worktree's base branches (enter-name with a new worktree): client key and the form's cwd.
     pub branches: Watch<(u64, String)>,
+    /// Not in the TS: every project's sessions, watched while All projects is open: client key and whether it is.
+    pub projects: Watch<(u64, bool)>,
     /// The connection epoch the subscription runs for.
     pub connection: Option<u64>,
     /// The subscription run's `cancelled` flag.
@@ -209,6 +213,11 @@ pub fn session_animates(status: SessionStatus, session: &SessionRecord) -> bool 
 /// show every checkout's sessions, and a spinner drawn there for another checkout's session never moved.
 fn animates(app: &App) -> bool {
     should_animate_status(&app.data.repo_sessions)
+        || app
+            .projects
+            .sessions
+            .values()
+            .any(|item| session_animates(item.session.status, &item.session))
 }
 
 /// Counts an effect run.
@@ -289,6 +298,7 @@ fn effect_pass(app: &mut App) {
     clock_effect(app, &derived);
     worktree_index_effect(app);
     selected_session_effect(app, &derived);
+    projects_effect(app);
     watch_effects(app, &derived);
     branches_effect(app);
 }
@@ -686,6 +696,12 @@ pub fn connect(app: &mut App) {
                 app.set_repo_sessions(sessions);
                 app.data.sessions_loaded = true;
                 app.set_error(None);
+                // Not in the TS: a session chosen in All projects shows whatever this project's list was left with.
+                if std::mem::take(&mut app.props.reveal_selected)
+                    && let Some(id) = app.browse.selected_id.clone()
+                {
+                    app.reveal_session(&id);
+                }
                 // Not in the TS: the messages between its sessions; `messages-updated` follows them from here.
                 crate::app::modes::messages::load(app);
                 // Not in the TS: the sessions the daemon's last stop interrupted, offered for resuming.
@@ -774,9 +790,19 @@ pub fn live_client_handlers(dispatch: &Dispatch<App>, epoch: u64) -> LiveClientH
     let plan_pending = on();
     let plan_settled = on();
     let messages_updated = on();
+    let project_session_updated = on();
+    let project_session_removed = on();
     let error = on();
     let close = on();
     LiveClientHandlers {
+        on_project_session_updated: Some(Box::new(move |item| {
+            project_session_updated
+                .update(move |app: &mut App| crate::app::modes::projects::session_updated(app, item));
+        })),
+        on_project_session_removed: Some(Box::new(move |session_id: String| {
+            project_session_removed
+                .update(move |app: &mut App| crate::app::modes::projects::session_removed(app, &session_id));
+        })),
         // Sessions of the repository's other checkouts too (the board's); `sessions` keeps the sidebar to this one.
         on_session_updated: Some(Box::new(move |session: SessionRecord| {
             session_updated.update(move |app: &mut App| app.upsert(session));
@@ -791,6 +817,15 @@ pub fn live_client_handlers(dispatch: &Dispatch<App>, epoch: u64) -> LiveClientH
         })),
         on_preview_updated: Some(Box::new(move |next: PreviewRecord| {
             preview_updated.update(move |app: &mut App| {
+                if app.mode == Mode::Projects {
+                    // The preview watched is the one selected there.
+                    if next.session_id.is_some()
+                        && next.session_id == crate::app::modes::projects::selected_session_id(app)
+                    {
+                        app.projects.preview = next;
+                    }
+                    return;
+                }
                 let selected = app.selected_id_ref();
                 if next.session_id.is_some() && next.session_id != selected {
                     return;
@@ -954,6 +989,38 @@ fn pane_scope(selected: Option<&SessionRecord>) -> Option<String> {
     selected.map(|session| format!("{}\0{}", workspace_key(session).unwrap_or_default(), session.status))
 }
 
+/// Not in the TS: watches every project's sessions while the All projects screen is open (again after a reconnect), and
+/// keeps its selection on a listed row.
+fn projects_effect(app: &mut App) {
+    crate::app::modes::projects::settle_selection(app);
+    let deps = (client_key(app), app.mode == Mode::Projects);
+    let before = app.effects.projects.deps;
+    let Some(generation) = app.effects.projects.restart(deps) else {
+        return;
+    };
+    ran(app);
+    let Some(client) = app.client() else { return };
+    if !deps.1 {
+        // The request is sent when it is made; its answer says nothing.
+        if before == Some((deps.0, true)) {
+            drop(client.watch_projects(false));
+        }
+        return;
+    }
+    let task = app
+        .dispatch()
+        .spawn(client.watch_projects(true), move |app: &mut App, result| {
+            if app.effects.projects.generation != generation {
+                return;
+            }
+            match result {
+                Ok(sessions) => crate::app::modes::projects::set_sessions(app, sessions),
+                Err(error) => app.set_error(Some(format!("Could not list the projects: {error}"))),
+            }
+        });
+    app.effects.projects.task = Some(task);
+}
+
 fn watch_effects(app: &mut App, derived: &Derived) {
     let layout = app.layout();
     let base = PaneWatchDeps {
@@ -966,17 +1033,24 @@ fn watch_effects(app: &mut App, derived: &Derived) {
         active: true,
         interactive: false,
         typing_shell: None,
+        projects: false,
     };
     let scope = pane_scope(derived.selected.as_ref());
     let tab = app.browse.active_tab;
-    watch_preview(
-        app,
+    let preview = if app.mode == Mode::Projects {
+        PaneWatchDeps {
+            session_id: crate::app::modes::projects::selected_session_id(app),
+            projects: true,
+            ..base.clone()
+        }
+    } else {
         PaneWatchDeps {
             scroll_offset: app.preview_focus.scroll_offset,
             interactive: app.mode == Mode::PreviewFocus,
             ..base.clone()
-        },
-    );
+        }
+    };
+    watch_preview(app, preview);
     let pane = PaneWatchDeps {
         pane_scope: scope.clone(),
         active: tab == RightPaneTab::Terminal,
@@ -1048,6 +1122,10 @@ fn watch_preview(app: &mut App, deps: PaneWatchDeps) {
         match result {
             Ok(next) => {
                 if next.session_id.is_some() && next.session_id != deps.session_id {
+                    return;
+                }
+                if deps.projects {
+                    app.projects.preview = next;
                     return;
                 }
                 let max = next.max_scroll_offset;

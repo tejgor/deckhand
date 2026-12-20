@@ -292,8 +292,8 @@ mod tests {
     }
 
     use crate::app::modes::{
-        action_picker, browse, confirm, create, filter, idea, messages, plan, preview_focus, resume, review, search,
-        workspace_info,
+        action_picker, browse, confirm, create, filter, idea, messages, plan, preview_focus, projects, resume, review,
+        search, workspace_info,
     };
     use crate::flows::{agents, changes, notes, settings, tasks, worktrees};
 
@@ -316,6 +316,7 @@ mod tests {
             ("confirm-resume", resume::KEYMAP),
             ("confirm-plan", plan::KEYMAP),
             ("messages", messages::KEYMAP),
+            ("projects", projects::KEYMAP),
             ("agents", agents::KEYMAP),
             ("notes", notes::KEYMAP),
             ("settings", settings::KEYMAP),
@@ -374,6 +375,21 @@ mod tests {
         }
         // `e` opens it from the session list, as the guide says.
         assert!(topic_words(find_topic("Sessions").expect("a Sessions topic")).contains("e"));
+    }
+
+    #[test]
+    fn every_key_all_projects_documents_is_in_its_topic() {
+        let words = topic_words(find_topic("All projects").expect("an All projects topic"));
+        for binding in projects::KEYMAP {
+            if let HelpRef::Topic(_) = binding.help {
+                for key in binding.keys {
+                    if let KeySpec::Char(text) = key {
+                        assert!(words.contains(text), "All projects is missing {text}");
+                    }
+                }
+            }
+        }
+        assert!(words.contains("L"), "which opens it");
     }
 
     #[test]

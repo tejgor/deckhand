@@ -24,11 +24,11 @@ use deckhand_protocol::data::{
     ActionRecord, AgentUpdateResult, AgentVersions, BranchList, CandidateSizes, ChangeDiff, ChangeGroup,
     ChangeStageResult, ChangesRecord, ConfigTargetKind, CreatePrResult, CreateSessionInput, DevRecord, MergePreview,
     MessageRecord, MoveDirection, NoteRef, NoteSaveResult, OrchestratorResult, PendingPlan, PingResult, PlanSummary,
-    PlanWaiting, PreviewRecord, ProgramKey, ProjectInfo, PromoteNoteItemResult, ResolveMergeAction, RestartMode,
-    SavedConfigDocument, SendMessageResult, SessionCleanupInspection, SessionRecord, SessionRestartOutcome,
-    SettingsInfo, StageMode, TaskOp, TasksDoc, TerminalRecord, WorkspaceSummary, WorktreeCandidates,
-    WorktreeCleanupInspection, WorktreeDeleteResult, WorktreeInfoRecord, WorktreeMergeMode, WorktreeMergeResult,
-    WorktreeOverview,
+    PlanWaiting, PreviewRecord, ProgramKey, ProjectInfo, ProjectSession, PromoteNoteItemResult, ResolveMergeAction,
+    RestartMode, SavedConfigDocument, SendMessageResult, SessionCleanupInspection, SessionRecord,
+    SessionRestartOutcome, SettingsInfo, StageMode, TaskOp, TasksDoc, TerminalRecord, WorkspaceSummary,
+    WorktreeCandidates, WorktreeCleanupInspection, WorktreeDeleteResult, WorktreeInfoRecord, WorktreeMergeMode,
+    WorktreeMergeResult, WorktreeOverview,
 };
 use deckhand_protocol::events::{MessagesUpdated, PlanSettled, WorkNoteUpdated};
 use deckhand_protocol::wire::{
@@ -38,7 +38,7 @@ use deckhand_protocol::wire::{
     Remove, ReorderSession, ReplyMessage, RequestOnly, ResolveMerge, Restart, RestartSessions, RunAction, SaveConfig,
     SaveNote, SendMessage, SessionRequest, SessionSizeRequest, SessionTargetRequest, SetReplyRead, SetSessionDone,
     StopDevRequest, Subscribe, TaskOpRequest, TrustProject, UpdateAgent, WatchChanges, WatchPane, WatchPreview,
-    WorkspaceSummaryRequest, WorktreeCandidateSizes,
+    WatchProjects, WorkspaceSummaryRequest, WorktreeCandidateSizes,
 };
 
 use crate::client::{
@@ -83,6 +83,10 @@ pub struct LiveClientHandlers {
     /// Not in the TS: `messages-updated` (messages between sessions in the subscribed repository changed; each
     /// record replaces the one with its ID).
     pub on_messages_updated: Option<Box<dyn Fn(Vec<MessageRecord>)>>,
+    /// Not in the TS: `project-session-updated` (a session of any project changed, while projects are watched).
+    pub on_project_session_updated: Option<Box<dyn Fn(ProjectSession)>>,
+    /// Not in the TS: `project-session-removed` (the session ID).
+    pub on_project_session_removed: Option<Box<dyn Fn(String)>>,
     /// A socket error, or a message that could not be handled.
     pub on_error: Option<Box<dyn Fn(DhError)>>,
     /// The connection closed (after every pending request was rejected with `daemon connection closed`).
@@ -236,6 +240,21 @@ fn dispatch(state: &RefCell<LiveState>, handlers: &LiveClientHandlers, message: 
                 }
             }
         }
+        "project-session-updated" => {
+            if let Some(handler) = h.on_project_session_updated.as_deref() {
+                match serde_json::from_value::<ProjectSession>(message.clone()) {
+                    Ok(updated) => handler(updated),
+                    Err(error) => {
+                        if let Some(on_error) = &h.on_error {
+                            on_error(DhError::msg(format!(
+                                "invalid project-session-updated in daemon message: {error}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        "project-session-removed" => deliver(h, h.on_project_session_removed.as_deref(), message, "sessionId"),
         "plan-settled" => {
             if let Some(handler) = h.on_plan_settled.as_deref() {
                 match serde_json::from_value::<PlanSettled>(message.clone()) {
@@ -992,6 +1011,15 @@ impl LiveClient {
             request_id: new_request_id(),
             repo_root: Some(repo_root.to_owned()),
             session_id: None,
+        }))
+    }
+
+    /// Not in the TS: every session with its project; `project-session-updated` / `project-session-removed` follow
+    /// until it is called with `watch` false.
+    pub fn watch_projects(&self, watch: bool) -> Reply<Vec<ProjectSession>> {
+        self.request(Request::WatchProjects(WatchProjects {
+            request_id: new_request_id(),
+            watch,
         }))
     }
 

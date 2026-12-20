@@ -317,6 +317,7 @@ impl Daemon {
             Request::ReplyMessage(r) => reply(client, &r.request_id, self.handle_reply_message(&r).await),
             Request::CancelMessage(r) => reply(client, &r.request_id, self.handle_cancel_message(&r).await),
             Request::ListMessages(r) => reply(client, &r.request_id, self.handle_list_messages(&r)),
+            Request::WatchProjects(r) => reply(client, &r.request_id, self.handle_watch_projects(conn, &r).await),
             // Attaches answer by themselves (the response, then `*attached` and the initial frame).
             Request::Attach(r) => self.handle_attach(conn, &r).await,
             Request::AttachTerminal(r) => {

@@ -11,7 +11,22 @@ These docs use two names for places in a repository:
 - **Main checkout**: the repository's original working tree, the one that holds `.git`, as opposed to the linked worktrees made from it. It is a place, not the `main` branch.
 - **Launch checkout**: the checkout you ran `deckhand` in, the main checkout or a linked worktree, taken at its root even if you ran it from a subdirectory. New worktrees branch from its HEAD by default, `m` merges into its branch and sessions without a worktree run in it.
 
-The sidebar lists the sessions started from the launch checkout, plus any session working inside it (except in another repository whose checkout sits inside this one, such as a project folder inside a folder that is itself a Git repository: those are listed in their own checkout), and the sub-sessions of those wherever they work (one started in a new worktree stays under its parent). Run `deckhand` in the main checkout to see your usual list. Run it inside one of your worktrees and you get a separate list for that worktree. One daemon serves every Deckhand you have open, in several terminals or several checkouts, so a session shows the same state in each of them. The task list (`b`) is the exception: it shows every checkout of the repository.
+The sidebar lists the sessions started from the launch checkout, plus any session working inside it (except in another repository whose checkout sits inside this one, such as a project folder inside a folder that is itself a Git repository: those are listed in their own checkout), and the sub-sessions of those wherever they work (one started in a new worktree stays under its parent). Run `deckhand` in the main checkout to see your usual list. Run it inside one of your worktrees and you get a separate list for that worktree. [All projects](#all-projects-l) (`L`) lists every checkout of every repository. One daemon serves every Deckhand you have open, in several terminals or several checkouts, so a session shows the same state in each of them. The task list (`b`) is the exception: it shows every checkout of the repository.
+
+### All projects (L)
+
+`L` lists your projects, whichever folder you opened Deckhand in, and you pick the one to work in. A project is a repository with all its checkouts, or a [plain folder](#plain-folders). The list takes the sidebar's place, starts on the project that is open (`here`) and updates live:
+
+- **Projects** are one row each, with what waits on you (`! N` needs you, `◆ N` unread replies) and how many sessions run. Those with a session that needs you come first, then those with an unread reply, then the rest by name, with the ones where nothing runs last. Beside the list are the selected project's folder and sessions.
+- **Opening a project**: `enter` goes on in it as if you had run `deckhand` there: its sidebar, tasks, notes, worktrees and Settings, with its own saved view. `L` takes you to any other. Quitting and running `deckhand` opens the folder you run it in, as always.
+- **One project's sessions here**: `c` lists the selected project's sessions under it, worktrees' included, and hides them again.
+- **Every session at once**: `*` lists every project's sessions, and `*` again only the projects. Sessions are ordered as in [sections by state](#organizing-and-inspecting-sessions), and `J`/`K` go from project to project.
+- **On a session** you see its Preview. `enter` attaches to its agent, and detaching comes back to the list; the status line counts the sessions of that session's checkout. `→` opens its project with the session selected, in the checkout it was started from, since [each checkout has its own list](#checkouts-and-the-session-list). On an exited session `enter` does that too.
+- **`!`** (or `;`) goes to the next session that needs you, in any project.
+- **Search**: `/` finds a project by name, or sessions by title, agent and branch.
+- **Finished sessions**: `f` adds exited sessions, then archived ones, then goes back to running ones.
+
+Stopping, merging, notes and the rest act only in the project that is open. A project whose folder was deleted is listed while it has sessions to show, but can't be opened. What the list shows and the filter are kept until you quit.
 
 ### Plain folders
 

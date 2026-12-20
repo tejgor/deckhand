@@ -1179,6 +1179,7 @@ impl App {
             Mode::ConfirmPlan => self.plans.cancelling.is_some(),
             Mode::PickWorktree => self.create.worktree_typing,
             Mode::ChangesFocus => self.flows.changes.search.typing,
+            Mode::Projects => self.projects.search.typing,
             Mode::Help => self.flows.help.typing,
             Mode::Tasks => {
                 let tasks = &self.flows.tasks;
@@ -1540,8 +1541,8 @@ impl App {
     /// TS: the useTerminalInput handler: Ctrl+C, the busy gate, then the mode's keys (crates/ui/src/app/modes).
     pub fn handle_input(&mut self, input: &Input) {
         use crate::app::modes::{
-            action_picker, browse, confirm, create, filter, idea, messages, plan, preview_focus, resume, review,
-            search, workspace_info,
+            action_picker, browse, confirm, create, filter, idea, messages, plan, preview_focus, projects, resume,
+            review, search, workspace_info,
         };
         let key = &input.key;
         self.dismiss_notice();
@@ -1638,6 +1639,7 @@ impl App {
             Mode::ConfirmResume => resume::handle_confirm_resume(self, input),
             Mode::ConfirmPlan => plan::handle_confirm_plan(self, input),
             Mode::Messages => messages::handle_messages(self, input),
+            Mode::Projects => projects::handle_projects(self, input),
             Mode::ChangesFocus => preview_focus::handle_changes_focus(self, input),
             Mode::NotesFocus => preview_focus::handle_notes_focus(self, input),
             Mode::PickFilter => {
@@ -1901,6 +1903,9 @@ pub async fn run(props: AppProps) -> io::Result<Option<UiExitResult>> {
     let (dispatch, mut updates) = Dispatch::channel();
     let mut app = App::new(props, dispatch, TerminalSize { cols, rows });
     app.effects.stdout_modes = true;
+    if app.props.open_projects {
+        modes::projects::reopen(&mut app);
+    }
     // TS: Ink's signalExit unmounts the tree on SIGINT/SIGTERM/SIGHUP, then the process dies of the signal.
     let (end, signal) = tokio::select! {
         end = event_loop::run(&mut app, &mut terminal, &mut events, &mut updates) => (Some(end), None),

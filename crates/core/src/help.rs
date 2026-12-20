@@ -519,6 +519,39 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
             },
         ],
     },
+    HelpTopic {
+        title: "All projects",
+        lines: &[
+            HelpLine::Key {
+                keys: "L",
+                text: "The projects, whichever folder Deckhand was opened in: pick one to see its sessions",
+            },
+            HelpLine::Key {
+                keys: "Enter  o",
+                text: "On a project: open it, as if Deckhand was started there / on a session: attach (detaching comes back here)",
+            },
+            HelpLine::Key {
+                keys: "→  l",
+                text: "Open the session's project with the session selected",
+            },
+            HelpLine::Key {
+                keys: "!  ;",
+                text: "Next session that needs you, in any project",
+            },
+            HelpLine::Key {
+                keys: "J  K",
+                text: "Next / previous project",
+            },
+            HelpLine::Key {
+                keys: "c  *",
+                text: "Show or hide the project's sessions here / every project's at once",
+            },
+            HelpLine::Key {
+                keys: "f  /",
+                text: "Show exited, then archived sessions too / search",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]
@@ -561,6 +594,7 @@ mod tests {
                 "Git & PRs",
                 "Dev & actions",
                 "Settings",
+                "All projects",
             ]
         );
         for topic in HELP_TOPICS {

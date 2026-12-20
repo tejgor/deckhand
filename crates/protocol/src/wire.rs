@@ -514,6 +514,17 @@ pub struct Subscribe {
     pub repo_root: Loose<String>,
 }
 
+/// Not in the TS: `watch-projects`: every session with its project, whichever repository it is in; while on,
+/// `project-session-updated` and `project-session-removed` follow. `watch` false stops them (answered with none).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchProjects {
+    #[serde(default, deserialize_with = "lenient::request_id")]
+    pub request_id: String,
+    #[serde(default, deserialize_with = "lenient::flag")]
+    pub watch: bool,
+}
+
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1252,6 +1263,8 @@ pub enum Request {
     CancelMessage(CancelMessage),
     #[serde(rename = "list-messages")]
     ListMessages(ListMessages),
+    #[serde(rename = "watch-projects")]
+    WatchProjects(WatchProjects),
     #[serde(rename = "attach")]
     Attach(Attach),
     #[serde(rename = "input")]
@@ -1331,6 +1344,7 @@ request_table! {
     SetReplyRead => "set-reply-read", Remove => "remove", PlanCheck => "plan-check", PlanApply => "plan-apply",
     PlanDecide => "plan-decide", PlanPark => "plan-park", OpenOrchestrator => "open-orchestrator", SendMessage => "send-message",
     ReplyMessage => "reply-message", CancelMessage => "cancel-message", ListMessages => "list-messages",
+    WatchProjects => "watch-projects",
     Attach => "attach", Input => "input", Resize => "resize", Detach => "detach",
     AttachTerminal => "attach-terminal", TerminalInput => "terminal-input", TerminalResize => "terminal-resize",
     TerminalDetach => "terminal-detach", AttachGit => "attach-git", GitInput => "git-input", GitResize => "git-resize",
@@ -1401,6 +1415,7 @@ impl Request {
             R::ReplyMessage(r) => &r.request_id,
             R::CancelMessage(r) => &r.request_id,
             R::ListMessages(r) => &r.request_id,
+            R::WatchProjects(r) => &r.request_id,
             R::Attach(r) | R::AttachTerminal(r) | R::AttachGit(r) | R::AttachDev(r) | R::AttachAction(r) => {
                 &r.request_id
             }
@@ -1594,6 +1609,6 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), Request::TYPES.len());
-        assert_eq!(Request::TYPES.len(), 88);
+        assert_eq!(Request::TYPES.len(), 89);
     }
 }

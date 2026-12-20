@@ -710,6 +710,27 @@ pub struct TasksDoc {
     pub notes: Option<Vec<WorkNote>>,
 }
 
+/// Not in the TS: one project of the All projects screen: a repository with all its checkouts, or a plain folder.
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    /// The same for every checkout of a repository (its task list's key); the checkout's path when it cannot be
+    /// resolved.
+    pub key: String,
+    /// Where Deckhand opens the project: its main checkout (a bare repository: the checkout it was found from).
+    pub root: String,
+    /// The folder is gone or Git cannot read it: its sessions are listed, but it cannot be opened.
+    pub missing: Option<bool>,
+}
+
+/// Not in the TS: a session with the project it is in (`watch-projects`, then `project-session-updated`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSession {
+    pub project: ProjectRecord,
+    pub session: Ordered<SessionRecord>,
+}
+
 /// types.ts BranchList.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1857,6 +1878,24 @@ pub enum UiExitResult {
         /// status line under the attach.
         #[serde(rename = "statusTitle")]
         status_title: Option<String>,
+    },
+    /// Not in the TS: Deckhand goes on in another project, with this session selected (All projects).
+    #[serde(rename = "open-project")]
+    OpenProject {
+        root: String,
+        #[serde(rename = "sessionId")]
+        session_id: Option<String>,
+    },
+    /// Not in the TS: attach to the agent of any project's session, then come back to All projects.
+    #[serde(rename = "attach-project")]
+    AttachProject {
+        /// The session's checkout: whose sessions the status line counts, and which opens when a plan ends the attach.
+        root: String,
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        title: String,
+        #[serde(rename = "statusTitle")]
+        status_title: String,
     },
     #[serde(rename = "edit-note")]
     EditNote {

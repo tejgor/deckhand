@@ -12,6 +12,7 @@ pub mod merge;
 pub mod messages;
 pub mod notes_tasks;
 pub mod plans;
+pub mod projects;
 pub mod server;
 pub mod sessions;
 pub mod stacking;

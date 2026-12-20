@@ -147,6 +147,11 @@ pub static KEYMAP: Keymap = &[
         help: HelpRef::Topic("Find & organize"),
     },
     Binding {
+        keys: &[KeySpec::Char("L")],
+        action: "every project's sessions",
+        help: HelpRef::Topic("All projects"),
+    },
+    Binding {
         keys: &[KeySpec::Char("e")],
         action: "the selected session's messages",
         help: HelpRef::Topic("Sessions"),
@@ -477,6 +482,10 @@ pub fn handle_browse(app: &mut App, input: &Input) {
     }
     if text == "R" {
         refresh_sessions(app);
+        return;
+    }
+    if text == "L" {
+        crate::app::modes::projects::open(app);
         return;
     }
     if text == "e" && selected.is_some() {

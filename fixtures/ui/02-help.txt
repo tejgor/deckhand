@@ -13,7 +13,7 @@ deckhand                                                                        
 │   9 Git & PRs       │           edits them here, o in vim                                                                      │
 │  10 Dev & actions   │ Ctrl+]    Back to Deckhand from full screen (Ctrl+Space works too)                                       │
 │  11 Settings        │ Tab  [ ]  Next / previous tab: Preview, Terminal, Git, Dev, Notes (Shift+Tab goes back too)              │
-│                     │ b  W      Tasks: the repository's task list (n starts a session from one) / Worktrees: what is merged,   │
+│  12 All projects    │ b  W      Tasks: the repository's task list (n starts a session from one) / Worktrees: what is merged,   │
 │                     │           delete them                                                                                    │
 │                     │ C  G      Settings / Agents: versions and updates (Enter updates, R re-checks)                           │
 │                     │ ?         This guide (↑↓ or 1-9 pick a topic, / searches, Esc closes)                                    │

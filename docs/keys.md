@@ -63,6 +63,7 @@ Every Deckhand key, screen by screen; press `?` in Deckhand for the in-app guide
 | `i` | Show the worktree's Git summary and PR lookups ([inspecting](features.md#organizing-and-inspecting-sessions)) |
 | `b` | Open the repository's list ([Tasks](#tasks)) |
 | `W` | Open the Worktrees screen ([Worktrees](#worktrees)) |
+| `L` | Open [All projects](#all-projects): pick another project, or see every session |
 | `C` | Open Settings ([Settings](features.md#settings-c)) |
 | `G` | Open the Agents screen ([versions and updates](features.md#agent-versions-and-updates)) |
 | `R` | Reload the session list (it updates live, so this is rarely needed) |
@@ -224,6 +225,23 @@ No other key acts while it shows. When a plan opens by itself, keys typed on as 
 | `x` `x` | Cancel the selected message while it is held (not yet typed into its session) |
 | `J` / `K` | Scroll a long message (`pgdn` / `pgup` too) |
 | `esc`, `h`, `←` | Back |
+
+## All projects
+
+`L` in the session list. See [All projects](features.md#all-projects-l).
+
+| Key | Action |
+| --- | --- |
+| `j`, `↓` / `k`, `↑` | Next / previous row (`g` / `G`, `home` / `end`: first / last) |
+| `J` / `K` | Next / previous project |
+| `enter`, `o` | On a project, or a session that is not running: open the project; on a running session: attach to its agent (`ctrl+]` comes back here) |
+| `→`, `l` | Open the project, with the session selected |
+| `!`, `;` | Next session that needs you, in any project |
+| `c` | Show or hide the project's sessions |
+| `*` | Show every project's sessions, or only the projects (the default) |
+| `f` | List exited sessions too, then archived ones too, then running ones only |
+| `/` | Search; `enter` keeps it, `esc` clears it |
+| `esc`, `←`, `h`, `L` | Back to the project that is open |
 
 ## Notes editor
 

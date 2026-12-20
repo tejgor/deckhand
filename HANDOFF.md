@@ -35,9 +35,9 @@ Deckhand is a native Rust program: one binary, `deckhand`, backed by a long-live
 | `crates/sys` (`deckhand-sys`) | paths and `DECKHAND_HOME`, atomic storage (temp + rename, 0600/0700), config files under a lock, Git and workspace Git, the Changes Git calls, notes store, UI state, Claude transcript lookup, agent PATH lookup and version check, what agents get for the agent commands (`agent_commands`), desktop notifications, `proc` (timeouts, `setsid`, `killpg`), `async_util` (`KeyedQueue`, `Coalescer`, `SharedSlot`, `Timer`) |
 | `crates/term` (`deckhand-term`) | `pty`, UTF-8 stream handling, the headless emulator and its preview rendering (`headless`, `alacritty`, `preview`) |
 | `crates/worker` (`deckhand-worker`) | session worker (agent PTY, preview, attach), workspace worker (Terminal, lazygit, Dev, actions), the worker side of the fd-3 channel |
-| `crates/daemon` (`deckhand-daemon`) | socket server and request dispatch, session lifecycle, launches and agent integration args, hooks, worktrees, stacking (`stacking`), merge, the list and notes (`notes_tasks`), the work-items migration run (`work_items`), orchestrator plans (`plans`), messages between sessions (`messages`), changes, config/trust, the daemon side of the worker channel (`worker_channel`) |
+| `crates/daemon` (`deckhand-daemon`) | socket server and request dispatch, session lifecycle, launches and agent integration args, hooks, worktrees, stacking (`stacking`), merge, the list and notes (`notes_tasks`), the work-items migration run (`work_items`), orchestrator plans (`plans`), messages between sessions (`messages`), every project's sessions (`projects`), changes, config/trust, the daemon side of the worker channel (`worker_channel`) |
 | `crates/client` (`deckhand-client`) | daemon client (autostart, ping, stale socket handling, protocol-mismatch refusal), live subscriptions, attach streaming and terminal state, the attach status line |
-| `crates/ui` (`deckhand-ui`) | the ratatui app: state and effects (`app`, modes in `app/modes`), flows (create, merge, settings, notes, tasks, worktrees, agents, help), the plan confirmation, the New orchestrator dialog and messages view (`app/modes/plan.rs`, `idea.rs`, `messages.rs`), panes, keymap/input, theme |
+| `crates/ui` (`deckhand-ui`) | the ratatui app: state and effects (`app`, modes in `app/modes`), flows (create, merge, settings, notes, tasks, worktrees, agents, help), the plan confirmation, the New orchestrator dialog and messages view (`app/modes/plan.rs`, `idea.rs`, `messages.rs`), All projects (`projects.rs`), panes, keymap/input, theme |
 | `crates/deckhand` (`deckhand`) | argv dispatch (`cli`), the UI loop and attach/`$EDITOR` hand-off (`ui_loop`), `hook`, `hooks`, `setup`, `doctor`, the agent commands (`commands`: `new`, `ls`, `task`, `step`, `note`, `send`, `reply`, `kill`, `remove`, `guide`, and `plan`, `do`), the Codex MCP server (`mcp`), the production-home `guard` |
 | `crates/testkit`, `crates/e2e` | test-only: fixture replays and snapshots; the built binary with a real daemon and fake agents |
 
@@ -293,6 +293,17 @@ The Git tab shows the workspace's changes like VS Code's Source Control panel; l
 - The terminal title is `deckhand · <repository>` (`terminal_title`, `sync_terminal_title` in `crates/ui/src/app/effects.rs`; the user did not want the `! N` counts in it). The first write pushes the terminal's own title (XTWINOPS 22) and unmount pops it (23); an attach sets its own title in between.
 - Footer messages stay one row; an error too long for it also shows whole (wrapped, line breaks kept, at most 8 rows) in a red box at the top right of the content while the footer shows it (`error_toast_rows`): the top, so the preview's latest lines, where an agent asks for input, stay in view.
 - Frames: the UI uses every terminal row (the TS kept a spare row below the footer because Ink repainted the whole screen once its output reached the terminal height). Updates are drawn at most once per 34 ms, but a key (not a mouse report) draws at once. After a resize the clear and the repaint go out in one synchronized update (`InkBackend::clear_region` in `crates/ui/src/app/event_loop.rs` opens it), so the empty screen never shows.
+
+### All projects
+
+Protocol 71. `crates/daemon/src/projects.rs`, `crates/ui/src/app/modes/projects.rs`, and `OpenProject` / `AttachProject` in `crates/deckhand/src/ui_loop.rs`.
+
+- **Projects only, by default** (`ProjectsMemory::all`, `toggled`): with many sessions one list is crowded, so `L` opens on project rows and sessions are opt-in (`c` for one project, `*` for all: not `V`, which is the session list's sections by state). With a project selected nothing is previewed.
+- **The UI still works on one repository.** Tasks, notes, worktrees, messages, plans and merge targets read `props.repo_root` and `data.repo_sessions`, so other projects' sessions never go in there: they have their own request, events and state (`App::projects`), and the screen does nothing to them but preview and attach. Acting on one means opening its project: the UI exits with `UiExitResult::OpenProject` and `run_ui_loop` runs it again with that root and its own `ui-state.json` entry (the process's directory never changes).
+- **A project's identity** is the repository's task list key (`repo_note_id` of the main checkout), so worktrees group with their repository. The daemon resolves each checkout once (`ServerState::projects`); one that cannot be resolved is its own project marked `missing`, tried again at the next `watch-projects`.
+- **Watched only while open** (`projects_effect`): the answer carries every session with its last preview. The sidebar therefore knows nothing of other projects while the screen is closed.
+- **The preview** uses the one `watch-preview` subscription (`PaneWatchDeps::projects` says whose it is). The worker resizes the agent's terminal to the size a preview asks for (`snapshot_agent`), so this screen keeps the session list's layout, fitted sidebar width included: a wider list would resize agents on every visit. Looking at another project's session resizes it to this window's, as a second Deckhand's preview does.
+- **Attaching** (`AttachProject`) leaves the open project's UI state alone and reopens the screen. When a plan ends that attach, the loop opens the plan's project, which asks and attaches again.
 
 ### Controls: implementation notes
 
@@ -583,6 +594,7 @@ Requests (`request_table!` in `crates/protocol/src/wire.rs`):
 - `create` (optional `baseBranch`, `taskId`, `stacked`, `role`; `caller`), `reorder-session`, `restart`, `restart-sessions` (`sessionIds`; resumes each, stopping a running one first), `dismiss-interrupted`, `kill` (`caller`), `merge-preview`, `merge-worktree` (optional `commitFirst`, `keepOpenSteps`), `resolve-merge` (`keep|abort`), `mark-session-merged`, `set-session-done` (`done`), `remove` (optional `moveNote`; `caller`). `caller` (`AgentCaller`: `sessionId`, `launchId`, `token`) is sent by the agent commands run inside a session; see *Agent commands*
 - `plan-check`, `plan-apply` (`cwd` by hand, else `caller`; `plan`; answered at once), `plan-decide` (`planId`, `approve`, `note`), `plan-park` (`planId`), `open-orchestrator` (`cwd`, `prompt`, `title`); see *The orchestrator*
 - `send-message` (`sessionId`, `text`, `wait`, `timeoutMs`, `now`; `caller`), `reply-message` (`messageId`, `text`; `caller`), `cancel-message` (`messageId`; `caller`), `list-messages` (`repoRoot` or `sessionId`); see *Messages between sessions*
+- `watch-projects` (`watch`): every session with its project, then `project-session-updated` / `project-session-removed` until `watch` is false; see *All projects*
 - attach paths, each `attach-*`, `*-input`, `*-resize`, `*-detach`: agent (`attach`, `input`, `resize`, `detach`), `terminal`, `git`, `dev`, `action`
 
 Events (`crates/protocol/src/events.rs`):
@@ -591,6 +603,7 @@ Events (`crates/protocol/src/events.rs`):
 - `preview-updated`, `terminal-updated`, `git-updated`, `dev-updated`, `action-updated`, `changes-updated`
 - `agent-versions-updated` (every subscribed client, on change), `tasks-updated` and `work-note-updated` (clients watching that repository's list)
 - `plan-pending`, `plan-settled` (the repository's subscribed clients), `messages-updated` (clients whose scope holds the message's sessions)
+- `project-session-updated` (`project`, `session`), `project-session-removed` (clients that watch projects, for every session)
 - `output`, `terminal-output`, `git-output`, `dev-output`, `action-output`
 - `attached`/`detached`, and `<pane>-attached`/`<pane>-detached` for `terminal`, `git`, `dev`, `action`
 

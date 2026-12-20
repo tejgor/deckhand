@@ -18,7 +18,7 @@ use deckhand_core::session_order::sort_sessions_for_sidebar;
 use deckhand_core::session_scope::session_matches_scope;
 use deckhand_protocol::Ordered;
 use deckhand_protocol::PROTOCOL_VERSION;
-use deckhand_protocol::data::{PingResult, SessionRecord};
+use deckhand_protocol::data::{PingResult, ProjectRecord, SessionRecord};
 use deckhand_protocol::events::{ServerMessage, SessionRef, SessionUpdated};
 use deckhand_protocol::ndjson::{self, Frame, LineDecoder, MAX_REQUEST_LINE, oversized_request_id, parse_message};
 use deckhand_protocol::wire::{Loose, Request, Subscribe, js_string, js_truthy, node_received, request_type};
@@ -112,6 +112,8 @@ pub struct ClientSubscription {
     pub repo_key: Option<String>,
     /// The repository whose task list this client shows (`watch-tasks`).
     pub tasks_key: Option<String>,
+    /// Not in the TS: it shows every project's sessions (`watch-projects`, see [`crate::projects`]).
+    pub watches_projects: bool,
     pub watched_preview_session_id: Option<String>,
     pub watched_terminal_session_id: Option<String>,
     /// Not in the TS: the shell (by id) the client types into on its watched Terminal, so its terminal records carry
@@ -143,6 +145,7 @@ impl Default for ClientSubscription {
             repo_root: None,
             repo_key: None,
             tasks_key: None,
+            watches_projects: false,
             watched_preview_session_id: None,
             watched_terminal_session_id: None,
             terminal_interactive_shell: None,
@@ -186,6 +189,8 @@ pub struct ServerState {
     pub repo_keys: HashMap<String, String>,
     /// TS `repoKeyMisses`: checkouts that could not be resolved (not tried again).
     pub repo_key_misses: HashSet<String>,
+    /// Not in the TS: the project of each checkout path resolved so far ([`crate::projects`]).
+    pub projects: HashMap<String, ProjectRecord>,
 }
 
 /// What a received line is, once parsed (TS handleConnection's JSON.parse check plus handleRequest's switch).
@@ -572,6 +577,7 @@ impl Daemon {
                 send_message(&client.handle, &message);
             }
         }
+        self.announce_project_session(&session);
     }
 
     /// TS: InkDaemon.broadcastSessionRemoved.
@@ -584,6 +590,7 @@ impl Daemon {
                 send_message(&client.handle, &message);
             }
         }
+        self.announce_project_removal(&session.id);
     }
 
     /// TS: handleRequest `ping`: `{ok: true, version: PROTOCOL_VERSION, home, channel}`, then this daemon's `build`

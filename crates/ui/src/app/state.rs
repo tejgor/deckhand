@@ -72,11 +72,13 @@ pub enum Mode {
     EnterIdea,
     /// Not in the TS: `e`, the selected session's messages (sent, received, and replies to yours).
     Messages,
+    /// Not in the TS: `L`, every project's sessions.
+    Projects,
 }
 
 impl Mode {
     /// Every mode, in the TS union's order (then the port's own).
-    pub const ALL: [Mode; 29] = [
+    pub const ALL: [Mode; 30] = [
         Mode::Browse,
         Mode::PreviewFocus,
         Mode::ChangesFocus,
@@ -106,6 +108,7 @@ impl Mode {
         Mode::ConfirmPlan,
         Mode::EnterIdea,
         Mode::Messages,
+        Mode::Projects,
     ];
 
     /// The TS name (`'preview-focus'`, ...).
@@ -140,6 +143,7 @@ impl Mode {
             Mode::ConfirmPlan => "confirm-plan",
             Mode::EnterIdea => "enter-idea",
             Mode::Messages => "messages",
+            Mode::Projects => "projects",
         }
     }
 
@@ -279,6 +283,13 @@ pub struct AppProps {
     pub initial_collapsed_task_steps: Option<Vec<String>>,
     /// Not in the TS: the attach a plan ended (Deckhand detached to ask for it): attached again once you answer it.
     pub plan_reattach: Option<UiExitResult>,
+    /// Not in the TS: the All projects screen's selection, what it shows and its filter, kept by the caller while Deckhand runs.
+    pub projects_memory: Rc<std::cell::RefCell<crate::app::modes::projects::ProjectsMemory>>,
+    /// Not in the TS: start on the All projects screen (back from an attach made there).
+    pub open_projects: bool,
+    /// Not in the TS: the selected session was chosen in All projects: shown once sessions load, whatever filter,
+    /// search or fold this project was left with.
+    pub reveal_selected: bool,
     /// Not in the TS: the `update-check` file the daemon keeps the latest Deckhand release in
     /// (`deckhand_sys::self_update_check::update_check_path`); `None` (tests) reads none.
     pub update_check_path: Option<std::path::PathBuf>,
@@ -748,6 +759,8 @@ pub struct App {
     pub plans: crate::app::modes::plan::PlanState,
     /// Not in the TS: the messages view (`e`).
     pub messages_view: crate::app::modes::messages::MessagesViewState,
+    /// Not in the TS: the All projects screen (`L`).
+    pub projects: crate::app::modes::projects::ProjectsState,
     pub create: CreateState,
     /// Not in the TS: the open dialog's body scroll (J/K, PgUp/PgDn).
     pub dialog: DialogState,
@@ -862,6 +875,7 @@ impl App {
                 ..Default::default()
             },
             messages_view: Default::default(),
+            projects: Default::default(),
             dialog: DialogState::default(),
             create: CreateState {
                 program_index: 0,
@@ -942,7 +956,8 @@ mod tests {
                 "confirm-resume",
                 "confirm-plan",
                 "enter-idea",
-                "messages"
+                "messages",
+                "projects"
             ]
         );
         for mode in Mode::ALL {

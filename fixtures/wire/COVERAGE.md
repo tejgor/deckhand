@@ -128,6 +128,7 @@ Counts of lines per variant: captured (corpus) and hand-written (extra). `respon
 | c2d | - | `watch-dev` | 3 | 0 |
 | c2d | - | `watch-git` | 1 | 0 |
 | c2d | - | `watch-preview` | 2 | 1 |
+| c2d | - | `watch-projects` | 0 | 1 |
 | c2d | - | `watch-tasks` | 2 | 0 |
 | c2d | - | `watch-terminal` | 2 | 1 |
 | c2d | - | `workspace-summary` | 2 | 0 |
@@ -155,6 +156,8 @@ Counts of lines per variant: captured (corpus) and hand-written (extra). `respon
 | d2c | - | `plan-pending` | 0 | 2 |
 | d2c | - | `plan-settled` | 0 | 1 |
 | d2c | - | `preview-updated` | 1 | 1 |
+| d2c | - | `project-session-removed` | 0 | 1 |
+| d2c | - | `project-session-updated` | 0 | 1 |
 | d2c | - | `session-removed` | 1 | 0 |
 | d2c | - | `session-updated` | 24 | 3 |
 | d2c | - | `tasks-updated` | 1 | 0 |
@@ -231,6 +234,7 @@ Counts of lines per variant: captured (corpus) and hand-written (extra). `respon
 | d2c | - | response `watch-dev` | 5 | 0 |
 | d2c | - | response `watch-git` | 1 | 0 |
 | d2c | - | response `watch-preview` | 2 | 1 |
+| d2c | - | response `watch-projects` | 0 | 1 |
 | d2c | - | response `watch-tasks` | 1 | 1 |
 | d2c | - | response `watch-terminal` | 2 | 1 |
 | d2c | - | response `workspace-summary` | 2 | 0 |

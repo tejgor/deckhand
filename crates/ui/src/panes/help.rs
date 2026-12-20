@@ -934,7 +934,7 @@ mod tests {
             assert!(!scrolling.is_match(&text), "{}\n{text}", topic.title);
         }
         let narrow = pane(&topic_props(1), 56, 14);
-        let heading = Regex::new(r"Help · ◂ Sessions \(2/11\) ▸ +↓ \d+/\d+").expect("regex");
+        let heading = Regex::new(r"Help · ◂ Sessions \(2/12\) ▸ +↓ \d+/\d+").expect("regex");
         assert!(heading.is_match(&narrow[1]), "{}", narrow[1]);
         assert!(narrow.iter().any(|line| line.contains("J/K scroll")));
         let search = pane(

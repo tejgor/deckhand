@@ -29,6 +29,7 @@ use deckhand_sys::notes_vim::{NOTE_TITLE_ENV, write_notes_status_vim_script, wri
 use deckhand_sys::storage::load_app_config;
 use deckhand_sys::ui_state::{load_ui_state, save_ui_state};
 use deckhand_ui::app::event_loop::{SavedTermios, capture_startup_termios, stdin_fd};
+use deckhand_ui::app::modes::projects::ProjectsMemory;
 use deckhand_ui::app::state::{AppCallbacks, AppProps};
 
 /// TS: cli.ts `terminalView` (`'shell' | 'action'`): what the Terminal tab shows, kept across attach round trips (the
@@ -114,6 +115,12 @@ pub struct RoundTrip {
     pub terminal_view: Rc<Cell<TerminalView>>,
     /// Not in the TS: the tasks whose steps the Tasks view hides.
     pub collapsed_task_steps: Rc<RefCell<Vec<String>>>,
+    /// Not in the TS: the All projects screen's selection, what it shows and its filter (also kept from one project to the next).
+    pub projects: Rc<RefCell<ProjectsMemory>>,
+    /// Not in the TS: the UI starts on All projects (back from an attach made there).
+    pub open_projects: Cell<bool>,
+    /// Not in the TS: the selected session was chosen in All projects, so the UI shows it whatever it would hide.
+    pub reveal_selected: Cell<bool>,
 }
 
 /// TS: cli.ts the App props: `ui_state`'s initial values, and callbacks that update it and schedule its save.
@@ -154,6 +161,9 @@ fn app_props(
         initial_dev_process: None,
         initial_collapsed_task_steps: Some(round_trip.collapsed_task_steps.borrow().clone()),
         plan_reattach: None,
+        projects_memory: Rc::clone(&round_trip.projects),
+        open_projects: round_trip.open_projects.take(),
+        reveal_selected: round_trip.reveal_selected.take(),
         callbacks: AppCallbacks {
             on_terminal_view_change: Some(Box::new(move |next| view.set(next))),
             on_session_visibility_change: Some(Box::new(move |filter, query| {
@@ -302,9 +312,21 @@ pub async fn run_ui_loop() -> Result<(), DhError> {
     let mut dev_process: Option<String> = None;
     // Not in the TS: the attach a plan ended (Deckhand detached to ask), attached again once the plan is answered.
     let mut plan_reattach: Option<UiExitResult> = None;
+    // Not in the TS: the project opened from All projects (`None`: the one Deckhand was started in).
+    let mut opened: Option<String> = None;
     loop {
         // TS: runUi resolves the repository again on every round trip.
-        let LaunchRoot { root: repo_root, plain } = find_launch_root(None).await?;
+        let LaunchRoot { root: repo_root, plain } = match find_launch_root(opened.as_deref()).await {
+            // The opened project's folder went away meanwhile: back to where Deckhand was started.
+            Err(error) if opened.is_some() => {
+                say_failed(&format!("the project could not be opened: {error}")).await;
+                opened = None;
+                let home = find_launch_root(None).await?;
+                ui_state.replace(load_ui_state(&home.root).await);
+                home
+            }
+            found => found?,
+        };
         let result = run_ui(
             &repo_root,
             plain,
@@ -328,8 +350,89 @@ pub async fn run_ui_loop() -> Result<(), DhError> {
                 editor,
                 title,
             }) => hand_off_editor(&ui_state, &session_id, &file, &editor, title.as_deref()).await,
+            Some(UiExitResult::OpenProject { root, session_id }) => {
+                if let Some(root) = open_project(&ui_state, &round_trip, &root, session_id).await {
+                    opened = Some(root);
+                    dev_process = None;
+                } else {
+                    round_trip.open_projects.set(true);
+                }
+            }
+            Some(UiExitResult::AttachProject {
+                root,
+                session_id,
+                title,
+                status_title,
+            }) => {
+                // This project's selection stays as it is: the session is another one's.
+                let elsewhere = Rc::new(RefCell::new(UiState::default()));
+                let end = hand_off_attach(
+                    &elsewhere,
+                    &root,
+                    &session_id,
+                    AttachTarget::Agent,
+                    Some(&title),
+                    Some(status_title.clone()),
+                    AttachPane::default(),
+                )
+                .await;
+                // A plan is answered in its own project's UI, which then attaches again.
+                if end == Some(AttachEnd::PlanPending)
+                    && let Some(root) = open_project(&ui_state, &round_trip, &root, Some(session_id.clone())).await
+                {
+                    opened = Some(root);
+                    dev_process = None;
+                    plan_reattach = Some(UiExitResult::Attach {
+                        session_id,
+                        target: AttachTarget::Agent,
+                        title: Some(title),
+                        cwd: None,
+                        program: None,
+                        process: None,
+                        shell: None,
+                        shell_label: None,
+                        status_title: Some(status_title),
+                    });
+                } else {
+                    round_trip.open_projects.set(true);
+                }
+            }
         }
     }
+}
+
+/// Prints `deckhand: <text>` and pauses, so it can be read before the UI draws over it.
+async fn say_failed(text: &str) {
+    write_stderr(&format!("\ndeckhand: {text}\n"));
+    tokio::time::sleep(HAND_OFF_ERROR_PAUSE).await;
+    clear_terminal_screen();
+}
+
+/// Not in the TS: the UI goes on in the project at `root` (All projects), with its own UI state and `session_id`
+/// selected on its Preview. Answers the project's root, or says why it cannot be opened.
+async fn open_project(
+    ui_state: &Rc<RefCell<UiState>>,
+    round_trip: &RoundTrip,
+    root: &str,
+    session_id: Option<String>,
+) -> Option<String> {
+    let root = match find_launch_root(Some(root)).await {
+        Ok(launch) => launch.root,
+        Err(error) => {
+            say_failed(&format!("the project could not be opened: {error}")).await;
+            return None;
+        }
+    };
+    let mut state = load_ui_state(&root).await;
+    if let Some(session_id) = session_id {
+        record_attach(&mut state, &session_id, AttachTarget::Agent);
+        round_trip.reveal_selected.set(true);
+    }
+    ui_state.replace(state);
+    // These belong to the project left.
+    round_trip.terminal_view.set(TerminalView::default());
+    round_trip.collapsed_task_steps.borrow_mut().clear();
+    Some(root)
 }
 
 /// The UI's `attach` exit, handed off ([`hand_off_attach`]); a Dev process attached is remembered in `dev_process`.

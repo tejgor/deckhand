@@ -275,6 +275,7 @@ pub fn footer_hint(input: &FooterHintInput<'_>) -> String {
         | Mode::ConfirmResume
         | Mode::ConfirmPlan
         | Mode::Messages
+        | Mode::Projects
         | Mode::Worktrees
         | Mode::Search
         | Mode::EnterIdea => String::new(),
@@ -453,6 +454,7 @@ fn footer_rows_for(app: &App, derived: &Derived) -> [Row; 2] {
             THEME.active,
         ),
         Mode::Tasks | Mode::Worktrees => (flow_hint(app, derived, cols).unwrap_or_default(), THEME.hint),
+        Mode::Projects => (crate::app::modes::projects::hint(app, cols), THEME.hint),
         mode => {
             let dev_switch = app.next_dev_process().map(|next| format!("v {next}"));
             let terminal = &app.panes.terminal;
@@ -834,6 +836,10 @@ fn render_content_for(app: &mut App, derived: &Derived, buf: &mut Buffer, area: 
                 flow.render(props, buf, area)
             }
         );
+        return;
+    }
+    if mode == Mode::Projects {
+        crate::app::modes::projects::render(app, buf, area);
         return;
     }
     let sidebar = Rect::new(area.x, area.y, layout.sidebar_width, layout.content_height);
