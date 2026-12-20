@@ -13,6 +13,10 @@
 //! orchestrator's sub-sessions, tasks become lines under the idea's line and `brief` is that line's brief. Run by
 //! hand, entries without a parent are top-level, tasks go to the backlog, and there is no idea for a brief.
 //!
+//! `worktree` is `new` (the default), `same` (the parent's worktree), `none` (the launch checkout) or the absolute path
+//! of a worktree the repository already has, which validates as [`PlanWorktree::Existing`] with that worktree's path
+//! as Git lists it.
+//!
 //! Validation reports every problem at once, each naming its entry, so a plan is fixed in one go. Nothing here does
 //! I/O: what it needs from Git and the daemon comes in [`PlanContext`].
 
@@ -55,9 +59,28 @@ pub struct PlanContext<'a> {
     pub stack_branches: &'a HashMap<String, String>,
     /// `base` values that name no commit in the repository.
     pub missing_bases: &'a [String],
+    /// The `worktree` paths the plan names that are worktrees of the repository, by the text the plan gives (a path
+    /// it names that is missing here is not one).
+    pub existing_worktrees: &'a HashMap<String, ExistingWorktree>,
     /// The orchestrator applying (or checking) the plan, whose idea it belongs to; `None` run by hand, or from a
     /// session that is not an orchestrator.
     pub orchestrator: Option<&'a SessionRecord>,
+}
+
+/// A worktree of the repository a plan session can join (`"worktree": "<path>"`), as `git worktree list` gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingWorktree {
+    pub path: String,
+    /// Empty when its HEAD is detached.
+    pub branch: String,
+    /// The branch a new worktree under a session there stacks on: its branch, unless it is the main checkout, is
+    /// detached or Deckhand marked it merged (a session there gets no stack target then).
+    pub stack_branch: Option<String>,
+}
+
+/// Whether a plan's `worktree` names a worktree by its path rather than a mode: absolute, or under `~/`.
+pub fn is_worktree_path(value: &str) -> bool {
+    value.starts_with('/') || value.starts_with("~/")
 }
 
 /// A validated plan session's parent.
@@ -91,6 +114,8 @@ struct Entry {
     effort: Option<String>,
     parent: Option<String>,
     worktree: Option<PlanWorktree>,
+    /// For worktree `existing`: the path as the plan gives it.
+    worktree_path: Option<String>,
     base: Option<String>,
     flat: Option<bool>,
     task: Option<String>,
@@ -202,10 +227,20 @@ fn read_session(index: usize, value: &Value, problems: &mut Vec<String>) -> Entr
         }
         found
     });
-    let worktree = text_field(object, "worktree", &at, problems).and_then(|mode| {
-        let found = PlanWorktree::ALL.iter().copied().find(|known| known.as_str() == mode);
+    // A mode, or an existing worktree's path (`existing` is how a validated plan records that, not a mode to write).
+    let worktree_text = text_field(object, "worktree", &at, problems);
+    let worktree_path = worktree_text.clone().filter(|value| is_worktree_path(value));
+    let worktree = worktree_text.and_then(|mode| {
+        if worktree_path.is_some() {
+            return Some(PlanWorktree::Existing);
+        }
+        let found = [PlanWorktree::New, PlanWorktree::Same, PlanWorktree::None]
+            .into_iter()
+            .find(|known| known.as_str() == mode);
         if found.is_none() {
-            problems.push(format!("{at}: unknown worktree \"{mode}\" (new, same or none)"));
+            problems.push(format!(
+                "{at}: unknown worktree \"{mode}\" (new, same, none or an existing worktree's absolute path)"
+            ));
         }
         found
     });
@@ -227,6 +262,7 @@ fn read_session(index: usize, value: &Value, problems: &mut Vec<String>) -> Entr
         effort: text_field(object, "effort", &at, problems),
         parent: text_field(object, "parent", &at, problems).filter(|parent| !parent.is_empty()),
         worktree,
+        worktree_path,
         base: text_field(object, "base", &at, problems).filter(|base| !base.is_empty()),
         flat,
         task: text_field(object, "task", &at, problems).filter(|task| !task.is_empty()),
@@ -405,6 +441,14 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
                 entry.label
             ));
         }
+        if let Some(path) = entry.worktree_path.as_deref()
+            && !cx.existing_worktrees.contains_key(path)
+        {
+            problems.push(format!(
+                "{}: worktree \"{path}\" is not a worktree of this repository (see git worktree list)",
+                entry.label
+            ));
+        }
         if worktree != PlanWorktree::New {
             if entry.base.is_some() {
                 problems.push(format!("{}: base applies only to worktree \"new\"", entry.label));
@@ -545,10 +589,19 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
             None => Stack::Flat,
         };
         let under = inherited(&parent);
+        let existing = entry
+            .worktree_path
+            .as_deref()
+            .and_then(|path| cx.existing_worktrees.get(path));
         let own = match worktree {
             PlanWorktree::New => Stack::NewBranch(entry.title.clone().unwrap_or_default()),
             PlanWorktree::Same => under.clone(),
             PlanWorktree::None => Stack::Flat,
+            // A new worktree under it stacks as under a session already there.
+            PlanWorktree::Existing => match existing.and_then(|existing| existing.stack_branch.clone()) {
+                Some(branch) => Stack::Branch(branch),
+                None => Stack::Flat,
+            },
         };
         let (stacked, stacked_on, stacked_on_title) = if worktree != PlanWorktree::New {
             (None, None, None)
@@ -582,6 +635,10 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
             model: entry.model.clone(),
             effort: entry.effort.clone(),
             worktree,
+            worktree_path: existing.map(|existing| existing.path.clone()),
+            worktree_branch: existing
+                .map(|existing| existing.branch.clone())
+                .filter(|branch| !branch.is_empty()),
             parent_key: match &parent {
                 Some(Named::Entry(parent)) => entries[*parent].key.clone(),
                 _ => None,
@@ -614,6 +671,7 @@ pub fn validate_plan(raw: &Value, cx: &PlanContext<'_>) -> Result<ValidPlan, Vec
                 Some(Named::Session(id)) => Some(id.clone()),
             },
             worktree,
+            worktree_path: existing.map(|existing| existing.path.clone()),
             base: entry.base.clone(),
             flat: entry.flat,
             task: task.map(|(id, _)| id),
@@ -751,6 +809,11 @@ pub fn entry_placement(entry: &PlanSummaryEntry) -> String {
     match entry.worktree {
         PlanWorktree::Same => "in its parent's worktree".to_owned(),
         PlanWorktree::None => "no worktree".to_owned(),
+        PlanWorktree::Existing => match (entry.worktree_branch.as_deref(), entry.worktree_path.as_deref()) {
+            (Some(branch), _) => format!("in existing worktree ⎇ {branch}"),
+            (None, Some(path)) => format!("in existing worktree {path}"),
+            (None, None) => "in an existing worktree".to_owned(),
+        },
         PlanWorktree::New => match entry.stacked {
             Some(true) => match (entry.stacked_on.as_deref(), entry.stacked_on_title.as_deref()) {
                 (Some(branch), _) => format!("stacked on {branch}"),
@@ -884,6 +947,9 @@ pub fn created_placement(session: &SessionRecord) -> String {
             }
         }
         _ if session.requested_worktree_mode == Some(WorktreeMode::New) => "a new worktree being created".to_owned(),
+        _ if session.requested_worktree_mode == Some(WorktreeMode::Existing) => {
+            "an existing worktree being joined".to_owned()
+        }
         _ if session.parent_session_id.is_some() && session.cwd != session.repo_root => {
             "its parent's worktree".to_owned()
         }
@@ -1005,6 +1071,7 @@ mod tests {
         tasks: Vec<Task>,
         stack: HashMap<String, String>,
         missing: Vec<String>,
+        existing: HashMap<String, ExistingWorktree>,
         default_agent: Option<ProgramKey>,
         orchestrator: Option<SessionRecord>,
     }
@@ -1018,6 +1085,33 @@ mod tests {
                 tasks: vec![task("ab12cd34", "Remove the legacy endpoint")],
                 stack: HashMap::from([("1f2e3d4c-lead".to_owned(), "fix-login".to_owned())]),
                 missing: vec!["nope".to_owned()],
+                // A linked worktree, and the main checkout named under `~/`.
+                existing: HashMap::from([
+                    (
+                        "/wt/login".to_owned(),
+                        ExistingWorktree {
+                            path: "/wt/login".into(),
+                            branch: "fix-login".into(),
+                            stack_branch: Some("fix-login".into()),
+                        },
+                    ),
+                    (
+                        "~/r".to_owned(),
+                        ExistingWorktree {
+                            path: "/home/r".into(),
+                            branch: "main".into(),
+                            stack_branch: None,
+                        },
+                    ),
+                    (
+                        "/wt/detached".to_owned(),
+                        ExistingWorktree {
+                            path: "/wt/detached".into(),
+                            branch: String::new(),
+                            stack_branch: None,
+                        },
+                    ),
+                ]),
                 default_agent: None,
                 orchestrator: None,
             }
@@ -1030,6 +1124,7 @@ mod tests {
                 default_agent: self.default_agent,
                 stack_branches: &self.stack,
                 missing_bases: &self.missing,
+                existing_worktrees: &self.existing,
                 orchestrator: self.orchestrator.as_ref(),
             }
         }
@@ -1193,7 +1288,7 @@ mod tests {
             "sessions[2] (b): unknown key \"colour\" (allowed: key, title, prompt, agent, model, effort, parent, worktree, base, flat, task)",
             "sessions[2] (b): title is longer than 64 characters",
             "sessions[2] (b): unknown agent \"gpt\" (claude, codex, pi or agy)",
-            "sessions[2] (b): unknown worktree \"copy\" (new, same or none)",
+            "sessions[2] (b): unknown worktree \"copy\" (new, same, none or an existing worktree's absolute path)",
             "sessions[7] (f): flat must be true or false",
             "tasks[0]: title is required",
             "tasks[1]: unknown key \"when\" (allowed: title, details)",
@@ -1207,6 +1302,63 @@ mod tests {
             "sessions[8] (g): no task \"zz\" (see deckhand task list)",
         ];
         assert_eq!(problems, expected);
+    }
+
+    #[test]
+    fn a_session_joins_an_existing_worktree_named_by_its_path() {
+        let fixture = Fixture::new();
+        let valid = fixture.valid(json!({
+            "sessions": [
+                entry("review", json!({"worktree": "/wt/login"})),
+                entry("docs", json!({"parent": "review", "worktree": "same"})),
+                entry("ui", json!({"parent": "review"})),
+                entry("main", json!({"worktree": "~/r"})),
+                entry("side", json!({"parent": "main"})),
+                entry("bisect", json!({"parent": "1f2e", "worktree": "/wt/detached"})),
+            ],
+        }));
+        let review = &valid.plan.sessions[0];
+        assert_eq!(review.worktree, PlanWorktree::Existing);
+        // The path as Git lists it, which creating the session matches exactly.
+        assert_eq!(review.worktree_path.as_deref(), Some("/wt/login"));
+        assert_eq!(valid.plan.sessions[3].worktree_path.as_deref(), Some("/home/r"));
+        assert_eq!(valid.plan.sessions[1].worktree_path, None);
+        let lines = summary_lines(&valid.summary);
+        assert_eq!(
+            lines,
+            [
+                "◇ review  (in existing worktree ⎇ fix-login · claude)",
+                "  ↳ docs  (in its parent's worktree · claude)",
+                // A new worktree under it stacks on its branch, as under a session there; never on the main checkout.
+                "  ↳ ui  (stacked on fix-login · claude)",
+                "◇ main  (in existing worktree ⎇ main · claude)",
+                "  ↳ side  (flat new worktree · claude)",
+                "◇ bisect  (under Fix login · in existing worktree /wt/detached · claude)",
+                "6 sessions",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_existing_worktree_must_be_one_of_the_repositorys_named_by_an_absolute_path() {
+        let fixture = Fixture::new();
+        let problems = fixture.problems(json!({
+            "sessions": [
+                entry("a", json!({"worktree": "/elsewhere", "base": "main", "flat": true})),
+                entry("b", json!({"worktree": "wt/login"})),
+                entry("c", json!({"worktree": "existing"})),
+            ],
+        }));
+        assert_eq!(
+            problems,
+            [
+                "sessions[1] (b): unknown worktree \"wt/login\" (new, same, none or an existing worktree's absolute path)",
+                "sessions[2] (c): unknown worktree \"existing\" (new, same, none or an existing worktree's absolute path)",
+                "sessions[0] (a): worktree \"/elsewhere\" is not a worktree of this repository (see git worktree list)",
+                "sessions[0] (a): base applies only to worktree \"new\"",
+                "sessions[0] (a): flat applies only to worktree \"new\"",
+            ]
+        );
     }
 
     #[test]
@@ -1573,6 +1725,15 @@ mod tests {
              4d5e6f70  Setup  (a new worktree being created · claude)\n\
              ab12cd34  ☐ Remove legacy endpoint  (parked under your idea)"
         );
+        // A session joining an existing worktree: there once joined (Deckhand did not make it, so it targets nothing),
+        // and until then not mistaken for the checkout.
+        let mut joining = session("5e6f7081-4444", "Review", "running");
+        joining.requested_worktree_mode = Some(WorktreeMode::Existing);
+        assert_eq!(created_placement(&joining), "an existing worktree being joined");
+        let mut joined = deckhand_protocol::data::SessionWorktreeRecord::new(SessionWorktreeMode::Attached);
+        joined.branch = Some("review".into());
+        joining.worktree = Some(joined);
+        assert_eq!(created_placement(&joining), "⎇ review, flat");
         // Created without asking (agreed in the conversation): the same lines, led by what happened.
         assert!(
             applied_text(&outcome, path)

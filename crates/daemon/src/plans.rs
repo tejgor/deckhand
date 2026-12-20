@@ -28,8 +28,8 @@ use std::time::Duration;
 use deckhand_core::error::{DhError, Result};
 use deckhand_core::jsstr::{date, path};
 use deckhand_core::plan::{
-    PlanContext, PlanParent, ValidPlan, approved_text, cancelled_text, dropped_text, numbered_title,
-    orchestrator_title, plan_problems_message, validate_plan,
+    ExistingWorktree, PlanContext, PlanParent, ValidPlan, approved_text, cancelled_text, dropped_text,
+    is_worktree_path, numbered_title, orchestrator_title, plan_problems_message, validate_plan,
 };
 use deckhand_core::project_config::resolve_settings;
 use deckhand_core::session_scope::{is_path_inside, nested_repository};
@@ -44,7 +44,10 @@ use deckhand_protocol::events::{PlanPending, PlanSettled, ServerMessage};
 use deckhand_protocol::wire::{Loose, OpenOrchestrator, PlanDecide, PlanPark, PlanRequest};
 use deckhand_sys::async_util::{Coalescer, SharedTask, spawn};
 use deckhand_sys::config::load_project_config;
-use deckhand_sys::git::{current_branch, find_repo_root, is_main_checkout, is_plain_folder, optional_git};
+use deckhand_sys::git::{
+    current_branch, find_repo_root, is_main_checkout, is_plain_folder, list_worktrees, optional_git,
+};
+use deckhand_sys::paths::home_dir;
 use deckhand_sys::storage::{self, load_app_config};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -193,6 +196,8 @@ pub fn plan_session_input(
         PlanWorktree::New => (WorktreeMode::New, origin),
         PlanWorktree::Same => (WorktreeMode::None, origin),
         PlanWorktree::None => (WorktreeMode::None, repo_root),
+        // As `deckhand new --worktree <path>`: from where it would otherwise start, into that worktree.
+        PlanWorktree::Existing => (WorktreeMode::Existing, origin),
     };
     let new = mode == WorktreeMode::New;
     CreateSessionInput {
@@ -203,7 +208,7 @@ pub fn plan_session_input(
         cols: DEFAULT_PREVIEW_COLS,
         rows: DEFAULT_PREVIEW_ROWS,
         worktree_mode: Some(mode),
-        existing_worktree_path: None,
+        existing_worktree_path: session.worktree_path.clone().filter(|_| mode == WorktreeMode::Existing),
         parent_session_id: parent.map(|parent| parent.id.clone()),
         sub_session_kind: parent.map(|_| SubSessionKind::Clean),
         handoff_from_session_id: None,
@@ -323,15 +328,73 @@ impl Daemon {
                 missing_bases.push(base);
             }
         }
+        let existing_worktrees = self.existing_worktrees_named(repo_root, named("worktree")).await;
         let cx = PlanContext {
             sessions: &sessions,
             tasks: &tasks,
             default_agent,
             stack_branches: &stack_branches,
             missing_bases: &missing_bases,
+            existing_worktrees: &existing_worktrees,
             orchestrator: caller.filter(|caller| caller.role == Some(SessionRole::Orchestrator)),
         };
         validate_plan(&raw, &cx).map_err(|problems| DhError::msg(plan_problems_message(&problems)))
+    }
+
+    /// The `worktree` paths a plan names (`values`, modes among them) that are worktrees of the repository at
+    /// `repo_root`, by the text the plan gives. A path is resolved as `deckhand new --worktree` resolves it (`~/` is
+    /// the home folder, symlinks followed) and matched against `git worktree list`, also resolved; a worktree whose
+    /// folder is gone matches nothing.
+    async fn existing_worktrees_named(
+        &self,
+        repo_root: &str,
+        values: Vec<String>,
+    ) -> HashMap<String, ExistingWorktree> {
+        let mut found = HashMap::new();
+        let paths: Vec<String> = values.into_iter().filter(|value| is_worktree_path(value)).collect();
+        if paths.is_empty() {
+            return found;
+        }
+        let Ok(listed) = list_worktrees(repo_root).await else {
+            return found;
+        };
+        let mut resolved_listed = Vec::with_capacity(listed.len());
+        for worktree in listed.into_iter().filter(|worktree| worktree.prunable != Some(true)) {
+            if let Ok(real) = tokio::fs::canonicalize(&worktree.path).await {
+                resolved_listed.push((real, worktree));
+            }
+        }
+        for value in paths {
+            let given = match value.strip_prefix("~/") {
+                Some(rest) => home_dir().join(rest),
+                None => PathBuf::from(&value),
+            };
+            let Ok(real) = tokio::fs::canonicalize(&given).await else {
+                continue;
+            };
+            let Some((_, worktree)) = resolved_listed.iter().find(|(listed, _)| *listed == real) else {
+                continue;
+            };
+            // As [`Daemon::stack_target`] decides for a session there: never the main checkout, nor a worktree marked
+            // merged.
+            let stack_branch = if worktree.is_main || worktree.branch.is_empty() {
+                None
+            } else {
+                match self.live_record(&worktree.path) {
+                    Some(record) if !is_live_target(&record) => None,
+                    _ => Some(worktree.branch.clone()),
+                }
+            };
+            found.insert(
+                value,
+                ExistingWorktree {
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                    stack_branch,
+                },
+            );
+        }
+        found
     }
 
     /// The branch a new worktree under `session` would stack on (as [`Daemon::stack_target`] decides): its live
@@ -1031,6 +1094,7 @@ mod tests {
     use crate::hooks::tests::Home;
     use crate::server::tests::{local, session, test_client, test_daemon};
     use crate::server::{Client, ClientId};
+    use deckhand_core::plan::entry_placement;
     use deckhand_protocol::data::{MessageKind, MessageRecord, MessageStatus};
     use deckhand_protocol::wire::AgentCaller;
     use serde_json::json;
@@ -1172,6 +1236,59 @@ mod tests {
     /// config.json saying to confirm every plan (`plan_confirmation: always`), as the tests of waiting plans need.
     fn confirm_plans(home: &Path) {
         std::fs::write(home.join("config.json"), r#"{"plan_confirmation": "always"}"#).unwrap();
+    }
+
+    #[test]
+    fn a_plan_joins_existing_worktrees_named_by_paths_that_git_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = Home::set(dir.path());
+        let root = repo(&dir.path().join("repo"));
+        git(
+            Path::new(&root),
+            &["worktree", "add", "-q", "-b", "review", "../review"],
+        );
+        let review = std::fs::canonicalize(dir.path().join("review")).unwrap();
+        // Named through a symlink, as a path may be: matched once resolved, and kept as Git lists it.
+        std::fs::create_dir(dir.path().join("links")).unwrap();
+        std::os::unix::fs::symlink(&review, dir.path().join("links/review")).unwrap();
+        std::fs::create_dir(dir.path().join("plain")).unwrap();
+        let daemon = test_daemon(dir.path());
+        local(async {
+            let link = dir.path().join("links/review").to_string_lossy().into_owned();
+            let plan = json!({"sessions": [
+                {"key": "r", "title": "Review", "prompt": "x", "worktree": link},
+                {"key": "u", "title": "UI", "prompt": "x", "parent": "r"},
+                {"key": "m", "title": "Main", "prompt": "x", "worktree": root},
+            ]});
+            let valid = daemon.validate_plan_in(&root, Some(&plan), None).await.unwrap();
+            let paths: Vec<_> = valid
+                .plan
+                .sessions
+                .iter()
+                .map(|session| session.worktree_path.as_deref())
+                .collect();
+            assert_eq!(paths, [Some(review.to_str().unwrap()), None, Some(root.as_str())]);
+            let placements: Vec<_> = valid.summary.sessions.iter().map(entry_placement).collect();
+            assert_eq!(
+                placements,
+                [
+                    "in existing worktree ⎇ review",
+                    "stacked on review",
+                    "in existing worktree ⎇ main"
+                ]
+            );
+            let plain = dir.path().join("plain").to_string_lossy().into_owned();
+            let plan = json!({"sessions": [{"key": "p", "title": "Plain", "prompt": "x", "worktree": plain}]});
+            let error = daemon.handle_plan_check(&request(&root, plan)).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "The plan has a problem (nothing was created):\n\
+                     - sessions[0] (p): worktree \"{plain}\" is not a worktree of this repository (see git worktree \
+                     list)"
+                )
+            );
+        });
     }
 
     #[test]
@@ -1817,6 +1934,7 @@ mod tests {
             agent: ProgramKey::Codex,
             parent: Some("p".into()),
             worktree,
+            worktree_path: Some("/wt/review".into()),
             base: Some("main".into()),
             flat: Some(true),
             task: Some("t1".into()),
@@ -1846,6 +1964,8 @@ mod tests {
             )
         );
         assert_eq!(new.task_id.as_deref(), Some("t1"));
+        // Only an existing worktree's session passes its path.
+        assert_eq!(new.existing_worktree_path, None);
         // The plan's model is the session's launch model.
         assert_eq!((new.model.as_deref(), new.effort), (Some("gpt-6-luna"), None));
         let same = plan_session_input(&plan_session(PlanWorktree::Same), Some(&parent), "/repo");
@@ -1857,6 +1977,18 @@ mod tests {
         assert_eq!(
             (none.cwd.as_str(), none.worktree_mode),
             ("/repo", Some(WorktreeMode::None))
+        );
+        // Into the worktree it names, as `deckhand new --worktree <path>`.
+        let existing = plan_session_input(&plan_session(PlanWorktree::Existing), Some(&parent), "/repo");
+        assert_eq!(
+            (
+                existing.cwd.as_str(),
+                existing.worktree_mode,
+                existing.existing_worktree_path.as_deref(),
+                existing.base_branch,
+                existing.stacked
+            ),
+            ("/wt/p", Some(WorktreeMode::Existing), Some("/wt/review"), None, None)
         );
         let top = plan_session_input(&plan_session(PlanWorktree::New), None, "/repo");
         assert_eq!(

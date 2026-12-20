@@ -106,9 +106,10 @@ string_union!(
     SessionRole { Orchestrator = "orchestrator" }
 );
 string_union!(
-    /// Not in the TS: where an orchestrator plan's session works: a new worktree, its parent's (`same`) or none (the
-    /// launch checkout).
-    PlanWorktree { New = "new", Same = "same", None = "none" }
+    /// Not in the TS: where an orchestrator plan's session works: a new worktree, its parent's (`same`), none (the
+    /// launch checkout) or an existing worktree of the repository (a plan names it by its path; validated, the path is
+    /// [`PlanSession::worktree_path`]).
+    PlanWorktree { New = "new", Same = "same", None = "none", Existing = "existing" }
 );
 string_union!(
     /// Not in the TS: how a pending plan ended: approved (`enter` in Deckhand), rejected (cancelled: `x` twice), or
@@ -1473,6 +1474,8 @@ pub struct PlanSession {
     pub agent: ProgramKey,
     pub parent: Option<String>,
     pub worktree: PlanWorktree,
+    /// For worktree `existing`: the worktree it joins, its path as `git worktree list` gives it.
+    pub worktree_path: Option<String>,
     pub base: Option<String>,
     pub flat: Option<bool>,
     pub task: Option<String>,
@@ -1516,6 +1519,10 @@ pub struct PlanSummaryEntry {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub worktree: PlanWorktree,
+    /// For worktree `existing`: the worktree it joins (its path as Git lists it) and that worktree's branch (absent
+    /// when its HEAD is detached).
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
     /// The parent when it is an entry of the plan.
     pub parent_key: Option<String>,
     /// The parent when it is an existing session (its full ID).

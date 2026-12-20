@@ -184,7 +184,8 @@ or stdin (-, the default). Every problem is reported at once, and nothing is cre
             (default: the agent's own; deckhand models lists them)
   parent    Another session's key, an existing session's ID (or a unique prefix), or null: a sub-session of the
             orchestrator applying it (by hand: a top-level session)
-  worktree  new (the default), same (its parent's worktree) or none (the repository's checkout)
+  worktree  new (the default), same (its parent's worktree), none (the repository's checkout) or the absolute path
+            of a worktree the repository already has (git worktree list), as deckhand new --worktree <path>
   base      Where a new worktree's branch starts; flat: true keeps a sub-session's new worktree from stacking on
             its parent's branch
   task      An open line's ID that nobody is on: the session takes it on

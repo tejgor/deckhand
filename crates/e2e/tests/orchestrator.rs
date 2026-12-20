@@ -11,7 +11,7 @@ use std::time::Duration;
 use deckhand_e2e::client::Client;
 use deckhand_e2e::daemon::{install_agents, launch, must, p, ready, running, state, subscribed, text_of, wf};
 use deckhand_e2e::fake_agent;
-use deckhand_e2e::harness::{Sandbox, repo, stop, wait_for};
+use deckhand_e2e::harness::{Sandbox, git, repo, stop, wait_for};
 use serde_json::{Value, json};
 
 /// `deckhand <args>` in `cwd` with only the fakes and system tools on PATH, `env` added; run to completion.
@@ -899,6 +899,59 @@ fn a_plan_that_fails_midway_keeps_what_it_created_and_says_what_failed() {
         .unwrap_or_default();
     assert_eq!(titles, ["First"], "{tasks}");
     assert_eq!(tasks[0]["brief"], true, "{tasks}");
+
+    stop(&mut daemon);
+}
+
+#[test]
+fn a_plan_session_joins_an_existing_worktree_by_its_path() {
+    let root = repo();
+    let sandbox = Sandbox::new("plan-existing");
+    let root_path: PathBuf = fs::canonicalize(root.path()).expect("realpath");
+    let review = sandbox.root().join("review");
+    git(&root_path, &["worktree", "add", "-q", "-b", "review", &p(&review)]);
+    let review = fs::canonicalize(&review).expect("realpath");
+    let bin = install_agents(&sandbox, fake_agent!());
+    let mut daemon = launch(&sandbox, &root_path, &bin);
+    ready(&sandbox.socket());
+    let socket = sandbox.socket();
+    let run = |args: &[&str]| cli(&sandbox, &bin, &root_path, args, &[]);
+
+    let plan = json!({"sessions": [
+        {"key": "review", "title": "Review", "prompt": "Brief: review it", "worktree": p(&review)},
+        {"key": "notes", "title": "Notes", "prompt": "Brief: notes", "parent": "review", "worktree": "same"},
+        {"key": "ui", "title": "Login UI", "prompt": "Brief: the UI", "parent": "review"},
+    ]});
+    let plan_file = sandbox.root().join("plan.json");
+    fs::write(&plan_file, plan.to_string()).expect("write the plan");
+    let checked = run(&["plan", "check", &p(&plan_file)]);
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let summary = text(&checked.stdout);
+    assert!(
+        summary.contains("◇ Review  (in existing worktree ⎇ review · claude)"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("↳ Login UI  (stacked on review · claude)"),
+        "{summary}"
+    );
+    let applied = run(&["plan", "apply", &p(&plan_file)]);
+    assert!(applied.status.success(), "{}", text(&applied.stderr));
+    // It works in that worktree, attached (Deckhand did not create it), and so does a session sharing it.
+    let joined = running(&socket, &id(&created(&socket, "Review")));
+    assert_eq!(joined["cwd"], p(&review), "{joined}");
+    assert_eq!(joined["worktree"]["mode"], "attached", "{joined}");
+    assert_eq!(joined["worktree"]["branch"], "review", "{joined}");
+    let sharing = running(&socket, &id(&created(&socket, "Notes")));
+    assert_eq!(sharing["cwd"], p(&review), "{sharing}");
+    assert_eq!(sharing["parentSessionId"], joined["id"], "{sharing}");
+    // A new worktree under it stacks on its branch, as the summary said.
+    let stacked = wf(
+        || running(&socket, &id(&created(&socket, "Login UI"))),
+        |session| session["worktree"]["targetBranch"].is_string(),
+    );
+    assert_eq!(stacked["worktree"]["targetBranch"], "review", "{stacked}");
+    assert_eq!(stacked["worktree"]["mode"], "managed", "{stacked}");
 
     stop(&mut daemon);
 }

@@ -19,8 +19,8 @@ Deckhand: each idea gets its own orchestrator.
 memory. Yours are your sub-sessions and your idea's line (the one you are on) with the lines under it.
 2. Explore the code only as far as splitting it well needs, through subagents, so file contents stay out of your \
 context.
-3. Propose the tree in chat as an indented list, a line per session: title, agent, worktree (new, same or none), \
-stacked or flat; then the parked work. Revise it until the user agrees. Never apply a plan they have not said yes \
+3. Propose the tree in chat as an indented list, a line per session: title, agent, worktree, stacked \
+or flat; then the parked work. Revise it until the user agrees. Never apply a plan they have not said yes \
 to here.
 4. Check, then apply the plan, passing its JSON on stdin with a quoted heredoc: `deckhand plan check - <<'EOF'` \
 … `EOF`, then the same with `deckhand plan apply -`. It creates the sessions and prints what was created: report \
@@ -42,8 +42,9 @@ The plan:
 your own sub-session. title: 2-4 words naming the work (\"Token storage\"), not a sentence; tasks' titles too. \
 agent: claude, codex, pi or agy (Antigravity) (default: the repository's). model, effort: only as the user \
 asks (`deckhand models`).
-- worktree: new (the default), same (its parent's worktree) or none (the main checkout). base and flat: only for \
-new. task: an open line's ID from `deckhand task list` for the session to take on.
+- worktree: new (the default), same (its parent's worktree), none (the main checkout) or an existing \
+worktree's path. base and flat: only for new. \
+task: an open line's ID from `deckhand task list` for the session to take on.
 - Each prompt is sent as the session's first message and is all it knows: write a complete standalone brief with \
 the goal, context, the files involved, constraints and what done looks like.
 - Work that can run in parallel: sessions. Work that must wait for other work: tasks, parked as lines under your \
