@@ -535,6 +535,10 @@ pub static HELP_TOPICS: &[HelpTopic] = &[
                 text: "Open the session's project with the session selected",
             },
             HelpLine::Key {
+                keys: "n  a",
+                text: "New session in the project / open another folder, or make one (type a name, or a path from ~)",
+            },
+            HelpLine::Key {
                 keys: "!  ;",
                 text: "Next session that needs you, in any project",
             },

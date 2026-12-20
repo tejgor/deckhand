@@ -11,6 +11,7 @@ pub mod claude_transcripts;
 pub mod config;
 pub mod config_document;
 pub mod desktop;
+pub mod folders;
 pub mod git;
 pub mod notes_store;
 pub mod notes_vim;

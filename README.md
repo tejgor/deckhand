@@ -77,7 +77,7 @@ More in [docs/architecture.md](docs/architecture.md).
 - **[Worktree sessions](docs/features.md#sessions-and-sub-sessions)**: start an agent in a new worktree, an existing one or none. Sub-sessions (`N`) add a clean agent in the parent's worktree or fork the parent's conversation.
 - **[Stacked sub-sessions](docs/features.md#stacked-sub-sessions)**: a sub-session in a new worktree branches from its parent's branch and merges back into it, so related work comes together in the parent before it merges on.
 - **[Orchestrators](docs/features.md#the-orchestrator)** (`O`): describe an idea and an orchestrator proposes a plan of sessions. You revise it in its chat and confirm it in Deckhand, and each session starts on its brief.
-- **[All projects](docs/features.md#all-projects-l)** (`L`): switch Deckhand to another project without quitting, or see every project's sessions in one list.
+- **[All projects](docs/features.md#all-projects-l)** (`L`): switch Deckhand to another project without quitting, open any folder or make a new one, or see every project's sessions in one list.
 - **[Shared worktree tabs](docs/features.md#terminal-git-and-dev-panes)**: sessions in one worktree share its shells, Git view and Dev command, which keep running after the agents exit.
 - **[Agent signals](docs/features.md#lifecycle-signals-and-notifications)**: the sidebar shows when an agent is waiting for you, has finished or has failed, with optional desktop notifications.
 - **[Resume](docs/features.md#resume-and-handoffs)**: `s` reopens an exited session's conversation where it stopped. Deckhand never quietly starts a blank one instead.

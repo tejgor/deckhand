@@ -236,12 +236,28 @@ No other key acts while it shows. When a plan opens by itself, keys typed on as 
 | `J` / `K` | Next / previous project |
 | `enter`, `o` | On a project, or a session that is not running: open the project; on a running session: attach to its agent (`ctrl+]` comes back here) |
 | `→`, `l` | Open the project, with the session selected |
+| `n` | New session in the selected project (opens it) |
+| `a` | [Open another folder](features.md#opening-another-folder-or-a-new-one), or make one |
 | `!`, `;` | Next session that needs you, in any project |
 | `c` | Show or hide the project's sessions |
 | `*` | Show every project's sessions, or only the projects (the default) |
 | `f` | List exited sessions too, then archived ones too, then running ones only |
 | `/` | Search; `enter` keeps it, `esc` clears it |
 | `esc`, `←`, `h`, `L` | Back to the project that is open |
+
+### Open a folder
+
+`a` in All projects. Letters are text here.
+
+| Key | Action |
+| --- | --- |
+| typing | Part of a folder's name, or a path from `/` or `~` |
+| `↑` / `↓`, `ctrl+p` / `ctrl+n`, `ctrl+k` / `ctrl+j` | Select a folder |
+| `tab` | Complete the selected folder's path |
+| `enter` | Open the folder; one that does not exist: press twice to make it |
+| `ctrl+g` | Make the new folder without (or with) a Git repository |
+| `ctrl+u` | Clear the field |
+| `esc` | Cancel |
 
 ## Notes editor
 

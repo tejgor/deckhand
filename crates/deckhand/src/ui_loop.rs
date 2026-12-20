@@ -121,6 +121,8 @@ pub struct RoundTrip {
     pub open_projects: Cell<bool>,
     /// Not in the TS: the selected session was chosen in All projects, so the UI shows it whatever it would hide.
     pub reveal_selected: Cell<bool>,
+    /// Not in the TS: the project opened from All projects starts with the new-session form.
+    pub new_session: Cell<bool>,
 }
 
 /// TS: cli.ts the App props: `ui_state`'s initial values, and callbacks that update it and schedule its save.
@@ -164,6 +166,8 @@ fn app_props(
         projects_memory: Rc::clone(&round_trip.projects),
         open_projects: round_trip.open_projects.take(),
         reveal_selected: round_trip.reveal_selected.take(),
+        new_session: round_trip.new_session.take(),
+        suggest_folders: true,
         callbacks: AppCallbacks {
             on_terminal_view_change: Some(Box::new(move |next| view.set(next))),
             on_session_visibility_change: Some(Box::new(move |filter, query| {
@@ -350,8 +354,13 @@ pub async fn run_ui_loop() -> Result<(), DhError> {
                 editor,
                 title,
             }) => hand_off_editor(&ui_state, &session_id, &file, &editor, title.as_deref()).await,
-            Some(UiExitResult::OpenProject { root, session_id }) => {
+            Some(UiExitResult::OpenProject {
+                root,
+                session_id,
+                new_session,
+            }) => {
                 if let Some(root) = open_project(&ui_state, &round_trip, &root, session_id).await {
+                    round_trip.new_session.set(new_session);
                     opened = Some(root);
                     dev_process = None;
                 } else {

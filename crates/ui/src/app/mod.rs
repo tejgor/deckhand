@@ -1179,7 +1179,7 @@ impl App {
             Mode::ConfirmPlan => self.plans.cancelling.is_some(),
             Mode::PickWorktree => self.create.worktree_typing,
             Mode::ChangesFocus => self.flows.changes.search.typing,
-            Mode::Projects => self.projects.search.typing,
+            Mode::Projects => self.projects.search.typing || self.projects.folder.is_some(),
             Mode::Help => self.flows.help.typing,
             Mode::Tasks => {
                 let tasks = &self.flows.tasks;

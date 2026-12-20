@@ -702,6 +702,10 @@ pub fn connect(app: &mut App) {
                 {
                     app.reveal_session(&id);
                 }
+                // Not in the TS: a project opened from All projects to start a session in.
+                if std::mem::take(&mut app.props.new_session) && app.mode == Mode::Browse {
+                    crate::app::modes::create::open_new_session(app, false);
+                }
                 // Not in the TS: the messages between its sessions; `messages-updated` follows them from here.
                 crate::app::modes::messages::load(app);
                 // Not in the TS: the sessions the daemon's last stop interrupted, offered for resuming.
@@ -993,6 +997,7 @@ fn pane_scope(selected: Option<&SessionRecord>) -> Option<String> {
 /// keeps its selection on a listed row.
 fn projects_effect(app: &mut App) {
     crate::app::modes::projects::settle_selection(app);
+    crate::app::modes::open_folder::sync(app);
     let deps = (client_key(app), app.mode == Mode::Projects);
     let before = app.effects.projects.deps;
     let Some(generation) = app.effects.projects.restart(deps) else {

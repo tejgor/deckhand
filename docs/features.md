@@ -26,7 +26,20 @@ The sidebar lists the sessions started from the launch checkout, plus any sessio
 - **Search**: `/` finds a project by name, or sessions by title, agent and branch.
 - **Finished sessions**: `f` adds exited sessions, then archived ones, then goes back to running ones.
 
+- **A session in another project**: `n` opens the selected project on the new-session form.
+
 Stopping, merging, notes and the rest act only in the project that is open. A project whose folder was deleted is listed while it has sessions to show, but can't be opened. What the list shows and the filter are kept until you quit.
+
+#### Opening another folder, or a new one
+
+`a` in All projects opens a folder that has no sessions yet, without leaving Deckhand. Type in its one field:
+
+- **Part of a name** finds folders you opened before and Git repositories near your projects (up to two levels below the folder each one is in; only one in your home folder, leaving out Documents, Downloads and the like). Before you type, it lists those that are not projects on the list yet.
+- **A path** from `/` or `~` lists the folders inside as you type; `tab` completes the selected one.
+
+Under the list it says what `enter` does: a folder inside a repository opens the whole repository, and one outside any opens as a [plain folder](#plain-folders). A folder without sessions opens on the new-session form. It shows as a project once it has a session; until then it is suggested here.
+
+**A new folder**: a path that does not exist yet, or the `+ name` row (beside the project that is open), makes one. `enter` asks, and `enter` again makes it, with a Git repository and an empty first commit, since a new worktree needs a commit to start from. `ctrl+g` makes it without Git, except inside another repository, where it needs its own. Only that one folder is made (its parent must exist), nothing that exists is changed, and nothing is deleted if a step fails. If Git cannot make the commit (no `user.name` and `user.email` set, say), the folder and its repository stay and the dialog says why. The commit runs no hooks and is not signed.
 
 ### Plain folders
 

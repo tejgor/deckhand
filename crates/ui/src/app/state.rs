@@ -290,6 +290,11 @@ pub struct AppProps {
     /// Not in the TS: the selected session was chosen in All projects: shown once sessions load, whatever filter,
     /// search or fold this project was left with.
     pub reveal_selected: bool,
+    /// Not in the TS: open the new-session form once sessions load (`n` or a folder opened from All projects).
+    pub new_session: bool,
+    /// Not in the TS: look for folders to suggest in All projects (`a`): those in `ui-state.json` and near the projects.
+    /// Off in tests, which never read the real state.
+    pub suggest_folders: bool,
     /// Not in the TS: the `update-check` file the daemon keeps the latest Deckhand release in
     /// (`deckhand_sys::self_update_check::update_check_path`); `None` (tests) reads none.
     pub update_check_path: Option<std::path::PathBuf>,

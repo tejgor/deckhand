@@ -32,6 +32,7 @@ use deckhand_protocol::data::{
     PreviewRecord, ProjectRecord, ProjectSession, RightPaneTab, SessionRecord, SessionStatus, UiExitResult,
 };
 
+use crate::app::modes::open_folder::{self, FolderDialog};
 use crate::app::state::{App, Mode};
 use crate::keymap::{Binding, HelpRef, KeySpec, Keymap, NamedKey};
 use crate::list_search::{ListSearch, SearchKey};
@@ -74,6 +75,11 @@ pub static KEYMAP: Keymap = &[
             KeySpec::Char("l"),
         ],
         action: "attach to the session / open the project",
+        help: HelpRef::Topic("All projects"),
+    },
+    Binding {
+        keys: &[KeySpec::Char("n"), KeySpec::Char("a")],
+        action: "new session in the project / open another folder, or make one",
         help: HelpRef::Topic("All projects"),
     },
     Binding {
@@ -196,6 +202,8 @@ pub struct ProjectsState {
     pub search: ListSearch,
     /// The selected session's screen.
     pub preview: PreviewRecord,
+    /// The folder dialog (`a`), while open.
+    pub folder: Option<FolderDialog>,
 }
 
 /// One project with the sessions listed under it.
@@ -214,7 +222,7 @@ pub struct Group<'a> {
     pub named: bool,
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     path::resolve(a) == path::resolve(b)
 }
 
@@ -394,11 +402,11 @@ pub fn reopen(app: &mut App) {
     app.projects.view.selected = app.props.projects_memory.borrow().selected.clone();
 }
 
-fn remember(app: &App) {
+pub(crate) fn remember(app: &App) {
     app.props.projects_memory.replace(app.projects.view.clone());
 }
 
-fn close(app: &mut App) {
+pub(crate) fn close(app: &mut App) {
     remember(app);
     app.projects = ProjectsState::default();
     app.set_mode(Mode::Browse);
@@ -437,6 +445,10 @@ fn read_marked(item: ProjectSession) -> ProjectSession {
 pub fn handle_projects(app: &mut App, input: &Input) {
     let key = &input.key;
     let text = input.input.as_str();
+    if app.projects.folder.is_some() {
+        open_folder::handle_key(app, input);
+        return;
+    }
     if app.projects.search.typing {
         let moved = match app.projects.search.type_key(input) {
             SearchKey::Up => -1,
@@ -468,6 +480,8 @@ pub fn handle_projects(app: &mut App, input: &Input) {
         "K" => return move_to(app, false, |row, _| matches!(row, RowKey::Project(_))),
         "!" | ";" => return next_waiting(app),
         "/" => return app.projects.search.start(),
+        "a" => return open_folder::open(app),
+        "n" => return new_session(app),
         "c" => return toggle_project(app),
         "*" => return toggle_all(app),
         "f" => {
@@ -667,7 +681,31 @@ fn open_project(app: &mut App, project: &ProjectRecord, root: String, session_id
         return;
     }
     remember(app);
-    app.exit_with(UiExitResult::OpenProject { root, session_id });
+    app.exit_with(UiExitResult::OpenProject {
+        root,
+        session_id,
+        new_session: false,
+    });
+}
+
+/// `n`: the new-session form in the selected row's project.
+fn new_session(app: &mut App) {
+    let Some(key) = selected_project(app) else { return };
+    let found = groups(app)
+        .into_iter()
+        .find(|group| group.project.key == key)
+        .map(|group| (group.project.clone(), group.here));
+    let Some((project, here)) = found else { return };
+    if project.missing == Some(true) {
+        open_project(app, &project, project.root.clone(), None);
+        return;
+    }
+    let root = if here {
+        app.props.repo_root.clone()
+    } else {
+        project.root
+    };
+    open_folder::go(app, root, true);
 }
 
 fn attach_to(app: &mut App, session: &SessionRecord) {
@@ -695,6 +733,10 @@ fn title_of(app: &App, session: &SessionRecord) -> String {
 
 /// The footer's hint (the search while there is one).
 pub fn hint(app: &App, width: usize) -> String {
+    // The dialog says its own keys.
+    if app.projects.folder.is_some() {
+        return String::new();
+    }
     let search = &app.projects.search;
     if search.typing {
         return format!("{} • enter keep • esc clear", search.label());
@@ -730,7 +772,9 @@ pub fn hint(app: &App, width: usize) -> String {
         parts.push(part(text, None));
     }
     parts.extend([
-        part("! needs you", Some(1)),
+        part("n new session", Some(1)),
+        part("a add a folder", Some(1)),
+        part("! needs you", Some(2)),
         part("f filter", Some(3)),
         part("/ search", Some(2)),
         part(
@@ -837,7 +881,7 @@ fn render_list(app: &App, groups: &[Group<'_>], buf: &mut Buffer, area: Rect) {
         } else if state.search.active() {
             "Nothing matches"
         } else {
-            "No projects yet"
+            "No projects yet (a opens a folder)"
         };
         column.push(truncate_row(&[Seg::new(text, muted)], width, Wrap::TruncateEnd));
         column.draw(buf, inner);
@@ -969,6 +1013,7 @@ pub fn render(app: &App, buf: &mut Buffer, area: Rect) {
         }
         None => {}
     }
+    open_folder::render(app, buf, right);
 }
 
 #[cfg(test)]
@@ -1126,6 +1171,30 @@ mod tests {
         handle_projects(&mut app, &text("*"));
         assert!(only_projects(&app));
         assert_eq!(at(&app), header("/dev/zeta"), "on the session's project");
+    }
+
+    #[test]
+    fn n_goes_to_the_rows_project_with_the_new_session_form() {
+        for (selected, root) in [(on("z"), "/dev/zeta"), (header("/dev/beta"), "/dev/beta")] {
+            let mut app = shown_all();
+            app.projects.view.selected = selected;
+            handle_projects(&mut app, &text("n"));
+            assert_eq!(
+                app.connection.exit,
+                Some(UiExitResult::OpenProject {
+                    root: root.into(),
+                    session_id: None,
+                    new_session: true
+                })
+            );
+        }
+        let mut app = shown_all();
+        app.projects.view.selected = header("/old/beta");
+        handle_projects(&mut app, &text("n"));
+        assert!(
+            app.connection.exit.is_none() && app.messages.error.is_some(),
+            "its folder is gone"
+        );
     }
 
     #[test]
@@ -1302,6 +1371,7 @@ mod tests {
             Some(UiExitResult::OpenProject {
                 root: root.to_owned(),
                 session_id: id.map(str::to_owned),
+                new_session: false,
             })
         };
         let (attached, _) = exit(on("z"), &enter);

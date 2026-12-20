@@ -203,7 +203,7 @@ async fn realpath(target: &str) -> std::io::Result<String> {
 }
 
 /// `fs.realpath(path).catch(() => fallback)`.
-async fn realpath_or(target: &str, fallback: String) -> String {
+pub(crate) async fn realpath_or(target: &str, fallback: String) -> String {
     realpath(target).await.unwrap_or(fallback)
 }
 

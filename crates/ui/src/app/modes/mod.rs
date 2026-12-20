@@ -7,6 +7,7 @@ pub mod create;
 pub mod filter;
 pub mod idea;
 pub mod messages;
+pub mod open_folder;
 pub mod plan;
 pub mod preview_focus;
 pub mod preview_select;

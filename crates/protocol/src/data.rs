@@ -1885,6 +1885,9 @@ pub enum UiExitResult {
         root: String,
         #[serde(rename = "sessionId")]
         session_id: Option<String>,
+        /// With the new-session form open.
+        #[serde(rename = "newSession")]
+        new_session: bool,
     },
     /// Not in the TS: attach to the agent of any project's session, then come back to All projects.
     #[serde(rename = "attach-project")]
