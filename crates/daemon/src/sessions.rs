@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deckhand_core::agent_model::check_model;
-use deckhand_core::agent_signals::{carry_over, hooks_enabled};
+use deckhand_core::agent_signals::{carry_over, hooks_enabled, live_activity};
 use deckhand_core::agents::{LaunchPlan, agent_spec, launch_args, new_agent_ref, relaunch_plan};
 use deckhand_core::display::session_path_names_by;
 use deckhand_core::error::{DhError, Result};
@@ -73,6 +73,33 @@ pub const RESTART_AT_ONCE: usize = 3;
 /// anyway (one that never settles must not keep its place).
 pub const RESTART_SETTLE_WAIT: Duration = Duration::from_secs(30);
 
+const START_FAILURE: &str = "Failed to start session: ";
+const RESUME_FAILURE_OFFERED: &str = "resumeFailureOffered";
+
+/// Older daemons also kept the previous agent's start time on a resume, but not on a fresh launch. A
+/// conversation ID alone isn't enough: Claude and Pi allocate one even before their first launch succeeds.
+fn failed_resume(session: &SessionRecord) -> bool {
+    session.status == SessionStatus::Exited
+        && session.exit_reason == Some(ExitReason::Failed)
+        && session.exit_code == Some(None)
+        && session.exit_signal == Some(None)
+        && truthy(session.agent_started_at.as_deref())
+        && session
+            .agent_session_ref
+            .as_ref()
+            .is_some_and(|reference| !reference.value.is_empty())
+        && session
+            .last_preview
+            .as_deref()
+            .is_some_and(|preview| preview.starts_with(START_FAILURE))
+        && session.archived_at.is_none()
+        && !session
+            .worktree
+            .as_ref()
+            .is_some_and(|worktree| worktree.deleted_at.is_some())
+        && session.extra.get(RESUME_FAILURE_OFFERED) != Some(&Value::Bool(true))
+}
+
 /// The sessions' part of the daemon state.
 #[derive(Default)]
 pub struct SessionsState {
@@ -80,8 +107,7 @@ pub struct SessionsState {
     pub sessions: IndexMap<String, Ordered<SessionRecord>>,
     /// TS `preparingSessions`: sessions whose worktree is still being prepared (they have no workspace yet).
     pub preparing: HashSet<String>,
-    /// Not in the TS: the sessions that were live when the previous daemon stopped, with what each was doing then,
-    /// until each is started again or the offer to resume them is dismissed (projected as `interrupted_while`).
+    /// The resume checklist: sessions live at shutdown and failed resumes, until started again or dismissed.
     pub interrupted: HashMap<String, InterruptedWhile>,
     /// Not in the TS: sessions `restart-sessions` stops to resume, whose exit is not notified.
     pub restarting: HashSet<String>,
@@ -1721,7 +1747,7 @@ impl Daemon {
         assign(&mut session, "exitSignal");
         session.exit_signal = Some(None);
         assign(&mut session, "lastPreview");
-        session.last_preview = Some(format!("Failed to start session: {error}{setup_output}"));
+        session.last_preview = Some(format!("{START_FAILURE}{error}{setup_output}"));
         self.finish_codex_profile(session_id);
         assign(&mut session, "exitReason");
         session.exit_reason = Some(ExitReason::Failed);
@@ -1910,6 +1936,7 @@ impl Daemon {
             )));
         }
         let mut starting = restart_source;
+        starting.extra.shift_remove(RESUME_FAILURE_OFFERED);
         assign(&mut starting, "command");
         starting.command = command;
         assign(&mut starting, "launchId");
@@ -2115,6 +2142,21 @@ impl Daemon {
                 return Err(DhError::msg("it did not stop"));
             }
             tokio::time::sleep(STOP_POLL).await;
+        }
+    }
+
+    /// At startup only: offer each failed launch once, without replacing its exit reason or error.
+    pub(crate) fn offer_failed_resumes(&self) {
+        let SessionsState {
+            sessions, interrupted, ..
+        } = &mut *self.sessions.borrow_mut();
+        for session in sessions.values_mut().filter(|session| failed_resume(session)) {
+            let activity = live_activity(session);
+            interrupted.insert(session.id.clone(), activity);
+            session.interrupted_while = Some(activity);
+            session
+                .extra
+                .insert(RESUME_FAILURE_OFFERED.to_owned(), Value::Bool(true));
         }
     }
 

@@ -22,6 +22,7 @@ use deckhand_sys::async_util::{Coalescer, Interval, SharedTask, Timer, spawn};
 use deckhand_sys::{paths, storage};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+use nix::sys::resource::{Resource::RLIMIT_NOFILE, getrlimit, setrlimit};
 use nix::sys::signal::Signal;
 use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
@@ -51,6 +52,17 @@ pub struct LifecycleState {
     pub persist: Option<Coalescer<Result<()>>>,
     /// Not in the TS: `daemon.lock`, held for the daemon's whole life (see [`Daemon::take_daemon_lock`]).
     pub daemon_lock: Option<Flock<std::fs::File>>,
+}
+
+/// Each worker keeps a socket and two log pipes open. With macOS's default of 256, even a throttled resume
+/// runs out around 80 sessions. Use a finite target: macOS can reject setting the soft limit to an unlimited hard one.
+fn raise_open_file_limit() -> nix::Result<()> {
+    let (soft, hard) = getrlimit(RLIMIT_NOFILE)?;
+    let target = hard.min(4096);
+    if soft < target {
+        setrlimit(RLIMIT_NOFILE, target, hard)?;
+    }
+    Ok(())
 }
 
 /// Not in the TS: how long a starting daemon waits for `daemon.lock`. A daemon told to stop (`deckhand restart`)
@@ -174,6 +186,9 @@ impl Daemon {
     pub async fn start(&self) -> Result<()> {
         storage::ensure_config_dir().await?;
         self.log(&format!("starting daemon pid={}", std::process::id())).await;
+        if let Err(error) = raise_open_file_limit() {
+            self.log(&format!("could not raise the open-file limit: {error}")).await;
+        }
         self.take_daemon_lock(DAEMON_LOCK_WAIT).await?;
         self.assert_no_live_daemon_from_pid_file().await?;
         // TS ensureNodePtyReady (node-pty's spawn-helper permissions) has no counterpart: the PTY is native.
@@ -212,7 +227,6 @@ impl Daemon {
                 session.reply_read_at = before.reply_read_at;
             }
         }
-        let carried_any = !interrupted.is_empty();
         self.sessions.borrow_mut().interrupted = interrupted;
         {
             let mut worktrees = self.worktrees.borrow_mut();
@@ -248,6 +262,8 @@ impl Daemon {
         for session in stored.sessions {
             self.set_session(session);
         }
+        // Deleted worktrees can only be identified after projecting the worktree records.
+        self.offer_failed_resumes();
         self.project_sub_session_paths();
         // Not in the TS: every session is exited here, so any Codex profile left by the previous daemon goes.
         self.sweep_codex_profiles();
@@ -259,7 +275,7 @@ impl Daemon {
         if let Err(error) = self.load_plans().await {
             self.log(&format!("reading the plans failed: {error}")).await;
         }
-        if legacy_notes || carried_any {
+        if legacy_notes || !self.sessions.borrow().interrupted.is_empty() {
             self.persist().await?;
         }
 
@@ -729,6 +745,40 @@ mod tests {
 
     fn insert_session(daemon: &Daemon, record: Ordered<SessionRecord>) {
         daemon.sessions.borrow_mut().sessions.insert(record.id.clone(), record);
+    }
+
+    #[test]
+    fn daemon_raises_only_a_low_soft_open_file_limit() {
+        // Limits are process-wide, and lowering the hard limit is irreversible for an unprivileged process.
+        const CHILD: &str = "DECKHAND_TEST_NOFILE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "lifecycle::tests::daemon_raises_only_a_low_soft_open_file_limit",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+
+        let (soft, hard) = getrlimit(RLIMIT_NOFILE).unwrap();
+        raise_open_file_limit().unwrap();
+        assert_eq!(getrlimit(RLIMIT_NOFILE).unwrap(), (soft.max(hard.min(4096)), hard));
+
+        setrlimit(RLIMIT_NOFILE, hard.min(256), hard).unwrap();
+        raise_open_file_limit().unwrap();
+        assert_eq!(getrlimit(RLIMIT_NOFILE).unwrap(), (hard.min(4096), hard));
+
+        let cap = hard.min(512);
+        setrlimit(RLIMIT_NOFILE, cap.min(128), cap).unwrap();
+        raise_open_file_limit().unwrap();
+        assert_eq!(getrlimit(RLIMIT_NOFILE).unwrap(), (cap, cap));
     }
 
     #[test]

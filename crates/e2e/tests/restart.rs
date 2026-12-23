@@ -384,6 +384,70 @@ fn unread_replies_and_the_state_view_times_survive_relaunches_and_a_daemon_resta
 }
 
 #[test]
+fn startup_offers_failed_resumes_from_an_older_daemon_once() {
+    let root = repo();
+    let sandbox = Sandbox::new("retry-failed");
+    let socket = sandbox.socket();
+    let bin = install_agents(&sandbox, fake_agent!());
+    let error = "Failed to start session: EMFILE: too many open files";
+    let conversation = "73d22319-c55b-4d82-bb0c-cba04acbfacd";
+    let at = "2026-01-01T00:00:00.000Z";
+    let failed = |id: &str| {
+        json!({
+            "id": id, "title": id, "launchId": id, "program": "claude", "command": "claude",
+            "cwd": root.path(), "repoRoot": root.path(), "createdAt": at, "updatedAt": at,
+            "agentSessionRef": {"provider": "claude", "kind": "id", "value": conversation}, "agentStartedAt": at,
+            "status": "exited", "exitReason": "failed", "exitCode": null, "exitSignal": null, "lastPreview": error,
+        })
+    };
+    let mut first = failed("first");
+    first.as_object_mut().unwrap().remove("agentStartedAt");
+    let mut exited = failed("exited");
+    exited["exitCode"] = json!(1);
+    let mut archived = failed("archived");
+    archived["archivedAt"] = json!(at);
+    let mut deleted = failed("deleted");
+    deleted["worktree"] = json!({"id": "wt", "mode": "managed", "path": "/gone", "branch": "gone"});
+    let mut skip = failed("skip");
+    skip["program"] = json!("codex");
+    skip["agentSessionRef"]["provider"] = json!("codex");
+    write_json(
+        &sandbox.home().join("state.json"),
+        &json!({
+            "sessions": [failed("retry"), skip, first, exited, archived, deleted],
+            "worktrees": [{"id": "wt", "path": "/gone", "createdAt": at, "deletedAt": at}],
+        }),
+    );
+
+    let mut daemon = launch(&sandbox, root.path(), &bin);
+    ready(&socket);
+    for id in ["retry", "skip"] {
+        let session = state(&socket, id);
+        assert_eq!(session["interruptedWhile"], "idle", "{session}");
+        assert_eq!(session["lastPreview"], error);
+        assert_eq!(session["exitReason"], "failed");
+    }
+    for id in ["first", "exited", "archived", "deleted"] {
+        let session = state(&socket, id);
+        assert_eq!(session["id"], id);
+        assert_eq!(session["interruptedWhile"], Value::Null, "{session}");
+    }
+    must(&socket, json!({"type": "dismiss-interrupted", "sessionIds": ["skip"]}));
+    restart_sessions(&sandbox, &["retry"]);
+    let resumed = state(&socket, "retry");
+    assert_eq!(resumed["agentSessionRef"]["value"], conversation);
+    assert_eq!(resumed["interruptedWhile"], Value::Null);
+    assert_eq!(resumed["resumeFailureOffered"], Value::Null);
+    stop(&mut daemon);
+
+    let mut next = launch(&sandbox, root.path(), &bin);
+    ready(&socket);
+    assert_eq!(state(&socket, "skip")["interruptedWhile"], Value::Null);
+    assert!(state(&socket, "retry")["interruptedWhile"].is_string());
+    stop(&mut next);
+}
+
+#[test]
 fn upgrading_from_a_state_json_without_carried_markers_keeps_unread_replies_by_their_old_times() {
     let root = repo();
     let sandbox = Sandbox::new("restart-upgrade");

@@ -2,7 +2,7 @@
 //! doing. Two offers open it:
 //!
 //! - **Interrupted**: once connected, the sessions that were live when the daemon last stopped (`deckhand restart`, a
-//!   crash, a reboot), every one ticked. Leaving it stops offering them; `s` still resumes each.
+//!   crash, a reboot) and failed resumes, every one ticked. Leaving it stops offering them; `s` still resumes each.
 //! - **Outdated**: on the Agents screen, after an update (or `s` there), the agent's running sessions on an older
 //!   version than the one now installed. One that is working or waiting for you is not ticked: restarting it ends what
 //!   it is doing.
@@ -24,7 +24,7 @@ use deckhand_core::agents::agent_spec;
 use deckhand_core::display::{HintPart, RowStatus, error_message, fit_hint, session_path_title_by};
 use deckhand_core::jsstr::{date, path};
 use deckhand_core::key::Input;
-use deckhand_protocol::data::{InterruptedWhile, ProgramKey, SessionRecord, SessionStatus};
+use deckhand_protocol::data::{ExitReason, InterruptedWhile, ProgramKey, SessionRecord, SessionStatus};
 use deckhand_sys::async_util::{Task, spawn};
 
 use crate::app::state::{App, Mode};
@@ -424,7 +424,14 @@ fn text(text: impl Into<String>, style: TextStyle) -> Row {
 pub fn resume_dialog_rows(props: &ResumeDialogProps<'_>, width: u16) -> DialogRows {
     let content_width = usize::from(width).saturating_sub(4).max(1);
     let mut rows = DialogRows::default();
+    let failed_resume =
+        |row: &ResumeRow| props.kind == ResumeKind::Interrupted && row.session.exit_reason == Some(ExitReason::Failed);
     let (title, explanation, action) = match props.kind {
+        ResumeKind::Interrupted if props.rows.iter().any(failed_resume) => (
+            "Resume sessions?".to_owned(),
+            "Rows marked ‘resume failed’ couldn't start last time. Each ticked session reopens its conversation and waits for you.",
+            "resume",
+        ),
         ResumeKind::Interrupted => (
             "Resume the sessions the daemon stopped?".to_owned(),
             "They were running when Deckhand's daemon stopped. Each reopens its conversation and waits for you: one \
@@ -462,10 +469,16 @@ pub fn resume_dialog_rows(props: &ResumeDialogProps<'_>, width: u16) -> DialogRo
             path::basename(&row.session.repo_root),
             session_name(&row.session)
         );
+        let failed = failed_resume(row);
         let status = RowStatus {
-            text: activity_text(props.kind, row.activity).to_owned(),
+            text: if failed {
+                "resume failed"
+            } else {
+                activity_text(props.kind, row.activity)
+            }
+            .to_owned(),
             // A row status takes the core theme's colour names.
-            color: Some(if row.activity == InterruptedWhile::Idle {
+            color: Some(if !failed && row.activity == InterruptedWhile::Idle {
                 deckhand_core::display::THEME.muted
             } else {
                 deckhand_core::display::THEME.warn
@@ -636,6 +649,40 @@ mod tests {
         handle_confirm_resume(&mut app, &key(|key| key.escape = true));
         assert_eq!(app.mode, Mode::Agents);
         assert!(app.resume.kind.is_none());
+    }
+
+    #[test]
+    fn failed_resumes_are_ticked_but_not_described_as_idle() {
+        let rows = interrupted_rows(vec![
+            record("retry", json!({"exitReason": "failed", "interruptedWhile": "idle"})),
+            record("new", json!({"exitReason": "failed"})),
+            record("live", json!({"interruptedWhile": "idle"})),
+        ]);
+        assert_eq!(ids(&rows), [("retry", true), ("live", true)]);
+        let dialog = resume_dialog_rows(
+            &ResumeDialogProps {
+                kind: ResumeKind::Interrupted,
+                rows: &rows,
+                cursor: 0,
+                installed: None,
+            },
+            100,
+        );
+        let lines: Vec<String> = dialog
+            .body
+            .iter()
+            .map(|line| line.iter().map(|seg| seg.text.as_str()).collect())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("☑ app · retry") && line.trim_end().ends_with("resume failed"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("☑ app · live") && line.trim_end().ends_with("was idle"))
+        );
     }
 
     #[test]
