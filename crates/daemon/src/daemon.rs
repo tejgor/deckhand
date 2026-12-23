@@ -290,6 +290,8 @@ pub struct DaemonPaths {
     pub log_file: PathBuf,
     /// paths.ts getWorkerDir.
     pub worker_dir: PathBuf,
+    /// Not in the TS: Codex's home, where its sessions' profiles go (`codex_profile`).
+    pub codex_home: PathBuf,
 }
 
 impl DaemonPaths {
@@ -301,6 +303,7 @@ impl DaemonPaths {
             pid_file: paths::daemon_pid_path(),
             log_file: paths::daemon_log_path(),
             worker_dir: paths::worker_dir(),
+            codex_home: deckhand_sys::codex_profile::codex_home(),
         }
     }
 }
@@ -447,6 +450,7 @@ mod tests {
             pid_file: dir.path().join("daemon.pid"),
             log_file: dir.path().join("daemon.log"),
             worker_dir: dir.path().join("workers"),
+            codex_home: dir.path().join("codex"),
         };
         let daemon = Daemon::with_paths(DaemonOptions::default(), paths.clone());
         assert_eq!(daemon.paths, paths);

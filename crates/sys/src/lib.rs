@@ -8,6 +8,7 @@ pub mod antigravity_plugin;
 pub mod async_util;
 pub mod changes_git;
 pub mod claude_transcripts;
+pub mod codex_profile;
 pub mod config;
 pub mod config_document;
 pub mod desktop;

@@ -220,6 +220,7 @@ mod tests {
                     pid_file: dir.join("daemon.pid"),
                     log_file: dir.join("daemon.log"),
                     worker_dir: dir.join("workers"),
+                    codex_home: dir.join("codex"),
                 },
             )
         }

@@ -1242,8 +1242,8 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.default_agent = Some(ProgramKey::Codex);
         let problems = fixture.problems(json!({"sessions": [
-            // The repository's default agent, Codex, takes no effort.
-            entry("a", json!({"effort": "high"})),
+            // The repository's default agent, Codex, has no such level.
+            entry("a", json!({"effort": "off"})),
             entry("b", json!({"agent": "claude", "effort": "off"})),
             entry("c", json!({"agent": "claude", "model": "--dangerously-skip-permissions"})),
             entry("d", json!({"agent": "claude", "model": 5})),
@@ -1253,7 +1253,7 @@ mod tests {
             problems,
             [
                 "sessions[3] (d): model must be text",
-                "sessions[0] (a): codex takes no effort level from Deckhand; leave the effort out",
+                "sessions[0] (a): unknown effort off for Codex (low, medium, high, xhigh, max, ultra)",
                 "sessions[1] (b): unknown effort off for Claude (low, medium, high, xhigh, max)",
                 "sessions[2] (c): the model cannot start with -: --dangerously-skip-permissions",
             ]

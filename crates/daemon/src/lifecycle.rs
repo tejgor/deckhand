@@ -249,6 +249,8 @@ impl Daemon {
             self.set_session(session);
         }
         self.project_sub_session_paths();
+        // Not in the TS: every session is exited here, so any Codex profile left by the previous daemon goes.
+        self.sweep_codex_profiles();
         // Not in the TS: held messages wait for their sessions to run again.
         if let Err(error) = self.load_messages().await {
             self.log(&format!("reading the messages failed: {error}")).await;
@@ -567,7 +569,12 @@ impl Daemon {
                 let _ = tokio::fs::remove_file(&pid_file).await;
             }
         });
+        // Not in the TS: their exits are not handled any more, so their Codex profiles go here.
+        let stopped: Vec<String> = self.sessions.borrow().sessions.keys().cloned().collect();
         futures::future::join_all(stopping).await;
+        for session_id in stopped {
+            self.finish_codex_profile(&session_id);
+        }
         if self.persist().await.is_err() {
             return;
         }

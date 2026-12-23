@@ -303,6 +303,8 @@ impl Sandbox {
                 command.env_remove(key);
             }
         }
+        // The daemon writes Codex profiles there: `$HOME/.codex` in the sandbox, never the developer's own.
+        command.env_remove("CODEX_HOME");
         let bin = bin();
         command
             .env("HOME", self.user_home())

@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use deckhand_core::agent_model::{codex_effort, model_args};
 use deckhand_core::agent_signals::answers_prompt;
 use deckhand_core::agents::{LaunchPlan, forks_parent_again};
 use deckhand_core::error::{DhError, Result, errno_code};
@@ -26,9 +27,10 @@ use deckhand_protocol::events::{PreviewUpdated, ServerMessage, SessionOutput, Se
 use deckhand_protocol::records::AppConfig;
 use deckhand_protocol::wire::{Attach, Detach, Input, Loose, Resize, WatchPreview};
 use deckhand_protocol::worker_ipc::WorkerMessage;
-use deckhand_sys::agent_commands;
+use deckhand_sys::agent_commands::{self, CodexLaunch};
 use deckhand_sys::async_util::{Timer, spawn};
 use deckhand_sys::claude_transcripts::{LatestConversationOptions, latest_claude_conversation};
+use deckhand_sys::codex_profile::ProfileDirs;
 use deckhand_sys::proc::{self, ExecOptions};
 use deckhand_term::utf8::Utf8Decoder;
 use indexmap::IndexMap;
@@ -884,32 +886,86 @@ impl Daemon {
         config: &AppConfig,
         role: Option<SessionRole>,
     ) -> Vec<String> {
+        let plugin = self.write_agent_plugin().await;
+        let allow = config.allow_deckhand_commands != Some(false);
+        agent_commands::command_args(program, command, plugin.as_deref(), allow, role).await
+    }
+
+    /// The plugin directory, written if needed; `None` (logged) when that failed.
+    async fn write_agent_plugin(&self) -> Option<PathBuf> {
         let dir = agent_commands::plugin_dir(&self.paths.config_dir);
-        let (deckhand, version) = if program == ProgramKey::Codex {
-            // The version is read beside every launch anyway (`start_worker`), so this is usually cached.
-            let version = self.agent_versions().version_of(command).await.version;
-            (self.agents_deckhand(&dir), version)
-        } else {
-            (None, None)
-        };
-        let plugin = match agent_commands::write_plugin(&dir).await {
+        match agent_commands::write_plugin(&dir).await {
             Ok(()) => Some(dir),
             Err(error) => {
                 self.log_soon(format!("writing the agent plugin failed: {error}"));
                 None
             }
-        };
-        let allow = config.allow_deckhand_commands != Some(false);
-        agent_commands::command_args(
-            program,
-            command,
-            plugin.as_deref(),
-            allow,
+        }
+    }
+
+    /// Not in the TS: what launching `session` on `plan` passes for the `deckhand` commands and the session's model and
+    /// effort. For Codex most of it is in the profile written here for the session (`codex_profile`).
+    pub async fn session_args(&self, session: &SessionRecord, plan: &LaunchPlan, config: &AppConfig) -> Vec<String> {
+        let (model, effort) = (session.model.as_deref(), session.effort.as_deref());
+        if session.program != ProgramKey::Codex {
+            let mut args = self
+                .deckhand_command_args(session.program, &session.command, config, session.role)
+                .await;
+            args.extend(model_args(session.program, plan, model, effort, None));
+            return args;
+        }
+        // The version is read beside every launch anyway (`start_worker`), so this is usually cached.
+        let version = self.agent_versions().version_of(&session.command).await.version;
+        let version = version.as_deref();
+        self.write_agent_plugin().await;
+        let deckhand = self.agents_deckhand(&agent_commands::plugin_dir(&self.paths.config_dir));
+        self.sweep_codex_profiles();
+        let (mut args, failed) = agent_commands::codex_command_args(
+            &session.command,
+            config.allow_deckhand_commands != Some(false),
             deckhand.as_deref(),
-            version.as_deref(),
-            role,
+            version,
+            &CodexLaunch {
+                session_id: &session.id,
+                dirs: self.codex_profiles(),
+                effort: codex_effort(plan, effort, version),
+            },
         )
-        .await
+        .await;
+        if let Some(error) = failed {
+            self.log_soon(format!(
+                "writing the Codex profile of {} failed, so it is launched with -c: {error}",
+                session.id
+            ));
+        }
+        args.extend(model_args(session.program, plan, model, effort, version));
+        args
+    }
+
+    fn codex_profiles(&self) -> ProfileDirs<'_> {
+        ProfileDirs {
+            codex_home: &self.paths.codex_home,
+            state_dir: &self.paths.config_dir,
+        }
+    }
+
+    /// Not in the TS: removes the Codex profiles of sessions that are not running (left by a crash, or a launch
+    /// cancelled midway), and keeps what Codex saved to any.
+    pub fn sweep_codex_profiles(&self) {
+        let live = |id: &str| {
+            self.held_session(id)
+                .is_some_and(|session| session.status != SessionStatus::Exited)
+        };
+        if let Err(error) = self.codex_profiles().sweep(live) {
+            self.log_soon(format!("clearing up Codex profiles failed: {error}"));
+        }
+    }
+
+    /// Not in the TS: the agent of `session_id` is gone, so its Codex profile goes (nothing for another agent).
+    pub fn finish_codex_profile(&self, session_id: &str) {
+        if let Err(error) = self.codex_profiles().finish(session_id) {
+            self.log_soon(format!("the Codex profile of {session_id}: {error}"));
+        }
     }
 
     /// The `deckhand` an agent starts by path (Codex's MCP server): the link in the plugin directory
@@ -1554,7 +1610,7 @@ mod tests {
                     &codex,
                     format!(
                         "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli {version}' && exit 0\n\
-                         printf -- '  -c, --config <key=value>\\n'\n"
+                         printf -- '  -c, --config <key=value>\\n  -p, --profile <NAME>\\n'\n"
                     ),
                 )
                 .unwrap();
@@ -1571,38 +1627,74 @@ mod tests {
                 link.to_string_lossy()
             );
 
-            let new = fake_codex("codex", "0.163.0");
-            let args = daemon
-                .deckhand_command_args(ProgramKey::Codex, &new, &AppConfig::default(), None)
-                .await;
-            assert_eq!(args.len(), 4, "{args:?}");
-            assert!(args[1].starts_with("developer_instructions="), "{args:?}");
-            assert!(args[3].starts_with(&server), "{args:?}");
-            assert!(
-                args[3].ends_with("default_tools_approval_mode=\"approve\"}"),
-                "{args:?}"
+            let codex_session = |command: &str, model: Option<&str>, effort: Option<&str>| {
+                let mut session = session("c", "/repo", "/repo").into_inner();
+                session.program = ProgramKey::Codex;
+                session.command = command.to_owned();
+                session.model = model.map(str::to_owned);
+                session.effort = effort.map(str::to_owned);
+                daemon.set_session(Ordered::new(session.clone()));
+                session
+            };
+            std::fs::create_dir(dir.path().join("codex-bin")).unwrap();
+            std::fs::create_dir_all(&daemon.paths.codex_home).unwrap();
+            let profile = daemon.paths.codex_home.join("deckhand-c.config.toml");
+            let read = || std::fs::read_to_string(&profile).unwrap();
+
+            let new = codex_session(
+                &fake_codex("codex-bin/codex", "0.179.0"),
+                Some("gpt-6-luna"),
+                Some("low"),
             );
+            let config = AppConfig::default();
+            assert_eq!(
+                daemon.session_args(&new, &plan("new"), &config).await,
+                ["-p", "deckhand-c", "-m", "gpt-6-luna"]
+            );
+            let text = read();
+            assert!(text.contains("model_reasoning_effort = \"low\""), "{text}");
+            assert!(
+                text.contains("[mcp_servers.deckhand]") && text.contains(&*link.to_string_lossy()),
+                "{text}"
+            );
+            assert!(text.contains("default_tools_approval_mode = \"approve\""), "{text}");
             // The link is this build's (the test binary here).
             assert_eq!(
                 std::fs::read_link(&link).unwrap(),
                 deckhand_sys::paths::cli_entry_path().unwrap()
             );
+            // It keeps the conversation's model and effort itself.
+            assert_eq!(
+                daemon.session_args(&new, &plan("resume"), &config).await,
+                ["-p", "deckhand-c"]
+            );
+            assert!(!read().contains("model_reasoning_effort"));
             let off = AppConfig {
                 allow_deckhand_commands: Some(false),
                 ..AppConfig::default()
             };
-            let args = daemon.deckhand_command_args(ProgramKey::Codex, &new, &off, None).await;
-            assert!(
-                args[3].starts_with(&server) && !args[3].contains("approval"),
-                "{args:?}"
-            );
+            daemon.session_args(&new, &plan("resume"), &off).await;
+            assert!(!read().contains("approval"));
+            daemon.finish_codex_profile("c");
+            assert!(!profile.exists());
 
-            // Too old for it: the developer instructions alone, as before.
-            let old = fake_codex("old-codex", "0.121.0");
-            let args = daemon
-                .deckhand_command_args(ProgramKey::Codex, &old, &AppConfig::default(), None)
-                .await;
-            assert_eq!(args.len(), 2, "{args:?}");
+            // Too old for a profile: `-c` carries it all.
+            let old = codex_session(&fake_codex("old-codex", "0.130.0"), None, Some("low"));
+            let args = daemon.session_args(&old, &plan("new"), &config).await;
+            assert_eq!(args.len(), 6, "{args:?}");
+            assert!(args[1].starts_with("developer_instructions="), "{args:?}");
+            assert!(args[3].starts_with(&server), "{args:?}");
+            assert_eq!(args[5], "model_reasoning_effort=\"low\"");
+            assert!(!profile.exists());
+            // Too old for the server too.
+            let older = codex_session(&fake_codex("older-codex", "0.121.0"), None, None);
+            assert_eq!(daemon.session_args(&older, &plan("new"), &config).await.len(), 2);
+
+            // No profile can be written (Codex's home is no folder): `-c`, rather than no launch.
+            std::fs::remove_dir(&daemon.paths.codex_home).unwrap();
+            std::fs::write(&daemon.paths.codex_home, "").unwrap();
+            let args = daemon.session_args(&new, &plan("new"), &config).await;
+            assert_eq!(args[0], "-c", "{args:?}");
         });
     }
 

@@ -105,7 +105,7 @@ fn main() {
         if provider == "agy" {
             eprintln!("Usage of agy:\n  --conversation\n  --prompt-interactive\n  --settings");
         } else {
-            println!("PROMPT --settings --no-daemon resume");
+            println!("PROMPT --settings --no-daemon --profile resume");
         }
         return;
     }

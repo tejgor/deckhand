@@ -6,11 +6,13 @@
 //!   With `allow_deckhand_commands` (unless false) also `--allowedTools` [`DECKHAND_COMMANDS_RULE`].
 //! - **Pi** gets the same skill directory (`--skill`); without it, the trigger (`--append-system-prompt`). Pi never
 //!   asks before running a command, so there is nothing to pre-allow.
-//! - **Codex** has no skill or allowlist flag: the trigger goes in as `developer_instructions` (`-c`), after the
-//!   user's own `developer_instructions` from `$CODEX_HOME/config.toml`, which the override would otherwise replace.
+//! - **Codex** has no skill or allowlist flag: the trigger goes in as `developer_instructions`, after the user's own
+//!   `developer_instructions` from `$CODEX_HOME/config.toml`, which it would otherwise replace. It and the server below
+//!   are set by the profile written for the session (`-p`, [`crate::codex_profile`]), or, for a Codex too old for one
+//!   (or when it can't be written), by `-c`, which Codex has deprecated.
 //!   Its sandbox keeps a shell command from reaching the daemon's socket (Seatbelt counts an AF_UNIX connect as
 //!   network), so a Codex new enough ([`CODEX_MCP_MIN_VERSION`]) also gets the `deckhand` MCP server (`deckhand
-//!   mcp`, one `-c mcp_servers.deckhand={…}`): Codex starts it as its own child, outside the sandbox, and its tool
+//!   mcp`, `mcp_servers.deckhand`): Codex starts it as its own child, outside the sandbox, and its tool
 //!   runs the same commands. Its trigger is then [`CODEX_TRIGGER`]. The server's environment comes from Codex's own
 //!   through `env_vars` (names only, so the hook token never appears in an argument); with
 //!   `allow_deckhand_commands` (unless false) the tool runs without asking (`default_tools_approval_mode`).
@@ -32,6 +34,7 @@ use deckhand_core::orchestrator_guide::ORCHESTRATOR_GUIDE;
 use deckhand_protocol::data::{ProgramKey, SessionRole};
 
 use crate::agent_path::program_help;
+use crate::codex_profile::{ProfileDirs, ProfileSettings, takes_profile};
 use crate::paths;
 use crate::storage::write_atomic;
 
@@ -171,11 +174,8 @@ pub fn developer_instructions_in(config_toml: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The user's own Codex `developer_instructions` (`$CODEX_HOME/config.toml`, else `~/.codex/config.toml`).
-async fn codex_user_instructions() -> Option<String> {
-    let codex_home = std::env::var_os("CODEX_HOME")
-        .filter(|home| !home.is_empty())
-        .map_or_else(|| paths::home_dir().join(".codex"), PathBuf::from);
+/// The user's own Codex `developer_instructions` (`config.toml` in Codex's home).
+async fn codex_user_instructions(codex_home: &Path) -> Option<String> {
     let text = tokio::fs::read_to_string(codex_home.join("config.toml")).await.ok()?;
     developer_instructions_in(&text)
 }
@@ -206,6 +206,74 @@ pub fn codex_mcp_override(deckhand: &Path, allow_commands: bool) -> String {
     )
 }
 
+/// The same server as [`codex_mcp_override`], as the profile's `mcp_servers.deckhand`.
+fn codex_mcp_server(deckhand: &Path, allow_commands: bool) -> Option<toml::Table> {
+    let table: toml::Table = codex_mcp_override(deckhand, allow_commands).parse().ok()?;
+    table.get("mcp_servers")?.get(CODEX_MCP_SERVER)?.as_table().cloned()
+}
+
+/// What a Codex launch depends on besides [`CommandInputs`].
+#[derive(Clone, Copy, Debug)]
+pub struct CodexLaunch<'a> {
+    pub session_id: &'a str,
+    pub dirs: ProfileDirs<'a>,
+    /// The effort this launch sets (`agent_model::codex_effort`).
+    pub effort: Option<&'a str>,
+}
+
+/// [`command_args`] for Codex: `-p <profile>`, having written the session's profile; else what `-c` can carry, and why
+/// the profile could not be written.
+pub async fn codex_command_args(
+    command: &str,
+    allow_commands: bool,
+    deckhand: Option<&Path>,
+    version: Option<&str>,
+    launch: &CodexLaunch<'_>,
+) -> (Vec<String>, Option<DhError>) {
+    let help = program_help(command).await;
+    let own = codex_user_instructions(launch.dirs.codex_home).await;
+    let inputs = CommandInputs {
+        help: &help,
+        allow_commands,
+        codex_instructions: own.as_deref(),
+        codex_version: version,
+        deckhand,
+        ..CommandInputs::default()
+    };
+    let mut failed = None;
+    if takes_profile(version, &help) {
+        let (instructions, server) = codex_settings(&inputs);
+        let settings = ProfileSettings {
+            instructions,
+            effort: launch.effort.map(str::to_owned),
+            server: server.and_then(|deckhand| codex_mcp_server(deckhand, allow_commands)),
+        };
+        match launch.dirs.write(launch.session_id, &settings) {
+            Ok(name) => return (vec!["-p".to_owned(), name], None),
+            Err(error) => failed = Some(error),
+        }
+    }
+    let mut args = command_args_for(ProgramKey::Codex, &inputs);
+    if let Some(effort) = launch.effort.filter(|_| help.contains("--config")) {
+        args.extend([
+            "-c".to_owned(),
+            format!("model_reasoning_effort={}", toml_string(effort)),
+        ]);
+    }
+    (args, failed)
+}
+
+/// The instructions a Codex gets (the user's own, then the trigger) and the executable of its MCP server, if any.
+fn codex_settings<'a>(inputs: &CommandInputs<'a>) -> (String, Option<&'a Path>) {
+    let server = inputs.deckhand.filter(|_| codex_takes_mcp(inputs.codex_version));
+    let trigger = if server.is_some() { CODEX_TRIGGER } else { TRIGGER };
+    let instructions = match inputs.codex_instructions {
+        Some(own) => format!("{own}\n\n{trigger}"),
+        None => trigger.to_owned(),
+    };
+    (instructions, server)
+}
+
 /// What the launch arguments depend on besides the agent (see [`command_args_for`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CommandInputs<'a> {
@@ -226,33 +294,24 @@ pub struct CommandInputs<'a> {
 }
 
 /// The launch arguments that tell an agent about the `deckhand` commands (see the module docs). `plugin`: the
-/// plugin directory, when it could be written; `allow_commands`: pre-allow them; `deckhand`: the executable Codex
-/// starts as its MCP server; `version`: the agent's version; `role`: the session's.
+/// plugin directory, when it could be written; `allow_commands`: pre-allow them; `role`: the session's. Codex has its
+/// own: [`codex_command_args`].
 pub async fn command_args(
     program: ProgramKey,
     command: &str,
     plugin: Option<&Path>,
     allow_commands: bool,
-    deckhand: Option<&Path>,
-    version: Option<&str>,
     role: Option<SessionRole>,
 ) -> Vec<String> {
     let help = program_help(command).await;
-    let codex_instructions = if program == ProgramKey::Codex {
-        codex_user_instructions().await
-    } else {
-        None
-    };
     command_args_for(
         program,
         &CommandInputs {
             help: &help,
             plugin,
             allow_commands,
-            codex_instructions: codex_instructions.as_deref(),
-            codex_version: version,
-            deckhand,
             role,
+            ..CommandInputs::default()
         },
     )
 }
@@ -263,10 +322,8 @@ pub fn command_args_for(program: ProgramKey, inputs: &CommandInputs) -> Vec<Stri
         help,
         plugin,
         allow_commands,
-        codex_instructions,
-        codex_version,
-        deckhand,
         role,
+        ..
     } = *inputs;
     let mut args = Vec::new();
     match program {
@@ -308,12 +365,7 @@ pub fn command_args_for(program: ProgramKey, inputs: &CommandInputs) -> Vec<Stri
         },
         ProgramKey::Codex => {
             if help.contains("--config") {
-                let mcp = deckhand.filter(|_| codex_takes_mcp(codex_version));
-                let trigger = if mcp.is_some() { CODEX_TRIGGER } else { TRIGGER };
-                let instructions = match codex_instructions {
-                    Some(own) => format!("{own}\n\n{trigger}"),
-                    None => trigger.to_owned(),
-                };
+                let (instructions, mcp) = codex_settings(inputs);
                 args.extend([
                     "-c".to_owned(),
                     format!("developer_instructions={}", toml_string(&instructions)),

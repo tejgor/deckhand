@@ -417,21 +417,21 @@ mod tests {
 
     #[test]
     fn an_effort_is_checked_against_the_agent_the_session_gets() {
-        // The caller's agent is Codex, which takes no effort from Deckhand: refused before the daemon is asked.
+        // The caller's agent is Codex, which has no such level: refused before the daemon is asked.
         let caller = in_worktree("lead", "codex");
         let sessions = [caller.clone()];
         let args = NewArgs {
-            effort: Some("high".into()),
+            effort: Some("off".into()),
             ..prompt("Write the tests.")
         };
         let error = create_input(&args, &cx(Some(&caller), &sessions)).expect_err("refused");
         assert_eq!(
             error.to_string(),
-            "Codex takes no effort level from Deckhand; leave the effort out"
+            "Unknown effort off for Codex (low, medium, high, xhigh, max, ultra)"
         );
-        // The same effort is fine once --agent picks Claude.
+        // The same effort is fine once --agent picks Pi.
         let args = NewArgs {
-            agent: Some(ProgramKey::Claude),
+            agent: Some(ProgramKey::Pi),
             ..args
         };
         assert!(create_input(&args, &cx(Some(&caller), &sessions)).is_ok());

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use deckhand_core::agent_model::{check_model, model_args};
+use deckhand_core::agent_model::check_model;
 use deckhand_core::agent_signals::{carry_over, hooks_enabled};
 use deckhand_core::agents::{LaunchPlan, agent_spec, launch_args, new_agent_ref, relaunch_plan};
 use deckhand_core::display::session_path_names_by;
@@ -594,6 +594,8 @@ impl Daemon {
         });
         assign(&mut exited, "exitReason");
         exited.exit_reason = Some(exit_reason);
+        // Not in the TS: before it shows as exited, as a resume from then on writes a new one.
+        self.finish_codex_profile(session_id);
         self.set_session(exited);
         // Not in the TS: its held messages are dropped and their senders told, unless it is being restarted (resumed
         // at once, so they wait for it).
@@ -1183,13 +1185,18 @@ impl Daemon {
         }
         let launch_id = uuid::Uuid::new_v4().to_string();
         let fork_ref = fork_source.as_ref().and_then(|source| source.agent_session_ref.clone());
-        // Not in the TS: a Codex fork launched without a model takes its source's (Codex starts a fork on
-        // config.toml's model, not the conversation's); Claude and Pi forks keep the parent's model themselves.
-        let model = input.model.clone().or_else(|| {
-            fork_source
-                .as_ref()
-                .filter(|_| input.program == ProgramKey::Codex)
-                .and_then(|source| source.model.clone())
+        // Not in the TS: a Codex fork launched without a model or effort takes its source's (Codex starts a fork on
+        // config.toml's, not the conversation's); Claude and Pi forks keep the parent's model themselves. An effort is
+        // the source model's, so it comes along only on that model.
+        let codex_source = fork_source.as_ref().filter(|_| input.program == ProgramKey::Codex);
+        let model = input
+            .model
+            .clone()
+            .or_else(|| codex_source.and_then(|source| source.model.clone()));
+        let effort = input.effort.clone().or_else(|| {
+            codex_source
+                .filter(|source| source.model == model)
+                .and_then(|source| source.effort.clone())
         });
         let record: SessionRecord = serde_json::from_value(json!({
             "id": session_id,
@@ -1221,7 +1228,7 @@ impl Daemon {
             "spawnedBySessionId": spawned_by,
             "role": input.role,
             "model": model,
-            "effort": input.effort,
+            "effort": effort,
         }))?;
         let mut keys = vec![
             "id",
@@ -1632,22 +1639,8 @@ impl Daemon {
             )
             .await,
         );
-        args.extend(
-            self.deckhand_command_args(
-                prepared_session.program,
-                &prepared_session.command,
-                &app_config,
-                prepared_session.role,
-            )
-            .await,
-        );
         // Before the first message: a prompt flag must not take a model flag as its text.
-        args.extend(model_args(
-            prepared_session.program,
-            &plan,
-            prepared_session.model.as_deref(),
-            prepared_session.effort.as_deref(),
-        ));
+        args.extend(self.session_args(&prepared_session, &plan, &app_config).await);
         args.extend(self.first_message_args(&prepared_session, &plan, true));
         prepared_session.args = Some(args.clone());
         let mut launch_session = self.require_session(session_id)?;
@@ -1729,6 +1722,7 @@ impl Daemon {
         session.exit_signal = Some(None);
         assign(&mut session, "lastPreview");
         session.last_preview = Some(format!("Failed to start session: {error}{setup_output}"));
+        self.finish_codex_profile(session_id);
         assign(&mut session, "exitReason");
         session.exit_reason = Some(ExitReason::Failed);
         self.save_session(session).await?;
@@ -2007,16 +2001,7 @@ impl Daemon {
                 )
                 .await,
             );
-            args.extend(
-                self.deckhand_command_args(starting.program, &starting.command, &config, starting.role)
-                    .await,
-            );
-            args.extend(model_args(
-                starting.program,
-                &plan,
-                starting.model.as_deref(),
-                starting.effort.as_deref(),
-            ));
+            args.extend(self.session_args(&starting, &plan, &config).await);
             args.extend(self.first_message_args(&starting, &plan, never_started));
             starting.args = Some(args.clone());
             prepare_agent_session_ref(starting.agent_session_ref.as_ref()).await?;
@@ -2227,6 +2212,8 @@ impl Daemon {
         // Not in the TS: messages still held for it (after a daemon restart) are dropped, their senders told.
         self.messages_on_exit(session_id);
         self.plans_on_exit(session_id, true).await;
+        // Not in the TS: gone since its agent exited, unless its launch was cancelled midway.
+        self.finish_codex_profile(session_id);
         self.sessions.borrow_mut().sessions.shift_remove(session_id);
         for child in orphaned {
             self.set_session(child.clone());

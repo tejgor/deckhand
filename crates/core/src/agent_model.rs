@@ -2,12 +2,15 @@
 //! `model`/`effort`): the checks on them and each agent's flags for them.
 //!
 //! Which launches pass them follows what each agent keeps when it resumes a conversation (checked against Claude Code
-//! 2.1.347, Codex 0.177.4, Pi 1.10.0 and Antigravity 1.5.31): Claude and Pi keep the model they were saved on, Codex
-//! and Antigravity fall back to their configured default; Claude's `--effort` does not persist, Pi keeps its thinking
-//! level, and Antigravity's effort is part of its model selection. A new conversation or a fork passes both.
+//! 2.1.347, Codex 0.177.4 and 0.179.0, Pi 1.10.0 and Antigravity 1.5.31): Claude and Pi keep the model they were saved
+//! on, Antigravity falls back to its configured default, and so did Codex before [`CODEX_KEEPS_SETTINGS_VERSION`];
+//! Claude's `--effort` does not persist, Pi and a new Codex keep their level, and Antigravity's effort is part of its
+//! model selection. A new conversation or a fork passes both. Codex has no effort flag: its effort goes in the profile
+//! Deckhand writes for the session (`deckhand_sys::codex_profile`), at the launches [`codex_effort`] says.
 
 use deckhand_protocol::data::ProgramKey;
 
+use crate::agent_versions::compare_versions;
 use crate::agents::{LaunchPlan, agent_spec};
 
 /// The longest model name accepted, in bytes.
@@ -15,15 +18,25 @@ pub const MAX_MODEL_LEN: usize = 128;
 
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const PI_THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 const AGY_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
-/// The effort levels an agent takes; `None` for an agent Deckhand passes no effort to (Codex).
-pub fn effort_levels(program: ProgramKey) -> Option<&'static [&'static str]> {
+/// The first Codex checked to resume a conversation on its own model and effort. Given either at a resume, it takes
+/// the other from `config.toml` and undoes a `/model` switch, so it is given neither.
+pub const CODEX_KEEPS_SETTINGS_VERSION: &str = "0.179.0";
+
+/// Whether a Codex of `version` keeps a conversation's model and effort when it resumes it (unknown: no).
+pub fn codex_keeps_settings(version: Option<&str>) -> bool {
+    version.is_some_and(|version| compare_versions(version, CODEX_KEEPS_SETTINGS_VERSION) >= 0)
+}
+
+/// The effort levels an agent takes (Codex: those of its model catalog; a model may take fewer).
+pub fn effort_levels(program: ProgramKey) -> &'static [&'static str] {
     match program {
-        ProgramKey::Claude => Some(CLAUDE_EFFORTS),
-        ProgramKey::Pi => Some(PI_THINKING),
-        ProgramKey::Agy => Some(AGY_EFFORTS),
-        ProgramKey::Codex => None,
+        ProgramKey::Claude => CLAUDE_EFFORTS,
+        ProgramKey::Pi => PI_THINKING,
+        ProgramKey::Agy => AGY_EFFORTS,
+        ProgramKey::Codex => CODEX_EFFORTS,
     }
 }
 
@@ -62,11 +75,7 @@ pub fn check_model(program: ProgramKey, model: Option<&str>, effort: Option<&str
         return Ok(());
     };
     let label = agent_spec(program).label;
-    let Some(levels) = effort_levels(program) else {
-        return Err(format!(
-            "{label} takes no effort level from Deckhand; leave the effort out"
-        ));
-    };
+    let levels = effort_levels(program);
     if !levels.contains(&effort) {
         return Err(format!("Unknown effort {effort} for {label} ({})", levels.join(", ")));
     }
@@ -95,12 +104,23 @@ pub fn check_model(program: ProgramKey, model: Option<&str>, effort: Option<&str
 }
 
 /// The flags launching `plan` passes for a session's model and effort (none for a value that fails
-/// [`check_model`], such as a hand-edited record). A resume passes only what the agent would otherwise lose.
-pub fn model_args(program: ProgramKey, plan: &LaunchPlan, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+/// [`check_model`], such as a hand-edited record). A resume passes only what the agent would otherwise lose, which for
+/// Codex depends on its `version`. Codex's effort is no flag: see [`codex_effort`].
+pub fn model_args(
+    program: ProgramKey,
+    plan: &LaunchPlan,
+    model: Option<&str>,
+    effort: Option<&str>,
+    version: Option<&str>,
+) -> Vec<String> {
     let resume = matches!(plan, LaunchPlan::Resume { .. });
     let model = model
         .filter(|model| model_problem(model).is_none())
-        .filter(|_| !resume || matches!(program, ProgramKey::Codex | ProgramKey::Agy));
+        .filter(|_| match program {
+            ProgramKey::Agy => true,
+            ProgramKey::Codex => !resume || !codex_keeps_settings(version),
+            ProgramKey::Claude | ProgramKey::Pi => !resume,
+        });
     let effort = effort
         .filter(|effort| check_model(program, model, Some(effort)).is_ok())
         .filter(|_| !resume || matches!(program, ProgramKey::Claude | ProgramKey::Agy));
@@ -118,6 +138,14 @@ pub fn model_args(program: ProgramKey, plan: &LaunchPlan, model: Option<&str>, e
         args.extend([flag.to_owned(), effort.to_owned()]);
     }
     args
+}
+
+/// The effort launching `plan` gives a Codex of `version`, for the session's profile.
+pub fn codex_effort<'a>(plan: &LaunchPlan, effort: Option<&'a str>, version: Option<&str>) -> Option<&'a str> {
+    let resume = matches!(plan, LaunchPlan::Resume { .. });
+    effort
+        .filter(|effort| CODEX_EFFORTS.contains(effort))
+        .filter(|_| !resume || !codex_keeps_settings(version))
 }
 
 /// How a session's launch model and effort read after its agent (`claude (opus, high)`) in `deckhand ls` and a
@@ -165,7 +193,7 @@ mod tests {
     }
 
     fn args(program: ProgramKey, plan: &LaunchPlan, model: &str, effort: Option<&str>) -> Vec<String> {
-        model_args(program, plan, Some(model), effort)
+        model_args(program, plan, Some(model), effort, Some("0.177.4"))
     }
 
     #[test]
@@ -207,16 +235,36 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_that_keeps_its_settings_is_given_neither_at_a_resume() {
+        let model = |plan: &LaunchPlan, version| model_args(ProgramKey::Codex, plan, Some("gpt-6-luna"), None, version);
+        for version in [Some("0.179.0"), Some("0.180.1")] {
+            assert!(model(&resume(), version).is_empty());
+            assert_eq!(codex_effort(&resume(), Some("low"), version), None);
+            for plan in [new(), fork()] {
+                assert_eq!(model(&plan, version), ["-m", "gpt-6-luna"]);
+                assert_eq!(codex_effort(&plan, Some("low"), version), Some("low"));
+            }
+        }
+        // An older one, or one of unknown version, would fall back to config.toml's.
+        for version in [Some("0.178.9"), None] {
+            assert_eq!(model(&resume(), version), ["-m", "gpt-6-luna"]);
+            assert_eq!(codex_effort(&resume(), Some("low"), version), Some("low"));
+        }
+        // A hand-edited record's.
+        assert_eq!(codex_effort(&new(), Some("no such"), None), None);
+    }
+
+    #[test]
     fn nothing_given_passes_nothing() {
         for program in [ProgramKey::Claude, ProgramKey::Codex, ProgramKey::Pi, ProgramKey::Agy] {
-            assert!(model_args(program, &new(), None, None).is_empty());
+            assert!(model_args(program, &new(), None, None, None).is_empty());
         }
     }
 
     #[test]
     fn an_effort_alone_passes_only_the_effort() {
         assert_eq!(
-            model_args(ProgramKey::Claude, &new(), None, Some("max")),
+            model_args(ProgramKey::Claude, &new(), None, Some("max"), None),
             ["--effort", "max"]
         );
     }
@@ -271,8 +319,12 @@ mod tests {
         assert_eq!(check_model(ProgramKey::Pi, None, Some("off")), Ok(()));
         assert_eq!(check_model(ProgramKey::Agy, None, Some("none")), Ok(()));
         assert_eq!(
-            check_model(ProgramKey::Codex, Some("gpt-6-luna"), Some("high")),
-            Err("Codex takes no effort level from Deckhand; leave the effort out".to_owned())
+            check_model(ProgramKey::Codex, Some("gpt-6-luna"), Some("ultra")),
+            Ok(())
+        );
+        assert_eq!(
+            check_model(ProgramKey::Codex, None, Some("off")),
+            Err("Unknown effort off for Codex (low, medium, high, xhigh, max, ultra)".to_owned())
         );
     }
 

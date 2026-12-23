@@ -362,6 +362,7 @@ fn daemon_features_operate_in_isolated_state_with_fake_agents() {
     settings_reads_sources_and_saves_single_keys(&ctx);
     claude_and_pi_launch_with_exact_native_ids(&ctx, &mut daemon);
     a_launch_model_is_passed_where_the_agent_would_lose_it(&ctx);
+    a_codex_profile_lives_as_long_as_its_agent_runs(&ctx, &mut daemon);
     sessions_in_one_worktree_share_one_dev(&ctx);
     named_dev_processes_run_side_by_side(&ctx);
     sessions_in_one_worktree_share_one_terminal_and_lazygit(&ctx);
@@ -1084,10 +1085,10 @@ fn a_launch_model_is_passed_where_the_agent_would_lose_it(c: &Ctx) {
     let launched = wf(|| c.trace(&codex_id), |t| t.is_some()).expect("trace");
     assert_eq!(pair(&strings(&launched["args"]), "-m"), Some("gpt-6-luna".into()));
     c.ok(json!({"type": "kill", "sessionId": codex_id}));
-    // Refused before anything starts: an effort Codex takes none of, a model that reads as a flag, text that isn't.
+    // Refused before anything starts: an effort Codex does not have, a model that reads as a flag, text that isn't.
     assert_rejects(
-        c.call(input("bad", "codex", json!({"effort": "high"}))),
-        &["Codex takes no effort level"],
+        c.call(input("bad", "codex", json!({"effort": "off"}))),
+        &["Unknown effort off for Codex"],
     );
     assert_rejects(
         c.call(input(
@@ -1101,6 +1102,39 @@ fn a_launch_model_is_passed_where_the_agent_would_lose_it(c: &Ctx) {
         c.call(input("bad", "claude", json!({"model": 5}))),
         &["The model must be text"],
     );
+}
+
+// Not in the TS: a Codex session's instructions, tool and effort are in a profile in Codex's home, written at each launch
+// and removed when its agent ends, whichever way; a folder trusted meanwhile stays trusted.
+fn a_codex_profile_lives_as_long_as_its_agent_runs(c: &Ctx, daemon: &mut Daemon) {
+    let codex_home = c.user_home.join(".codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    let mine = codex_home.join("work.config.toml");
+    fs::write(&mine, "model = \"x\"\n").unwrap();
+    let session = c.ok(json!({"type": "create", "input": {"title": "profile-codex", "program": "codex", "cwd": c.root, "repoRoot": c.root, "cols": 80, "rows": 24, "worktreeMode": "none", "effort": "low"}}));
+    let id = id_of(&session);
+    c.wait(&id, |s| s["status"] == "running");
+    wf(|| c.trace(&id), |trace| trace.is_some());
+    let profile = codex_home.join(format!("deckhand-{id}.config.toml"));
+    let args = strings(&c.trace(&id).unwrap()["args"]);
+    let name = args.iter().position(|a| a == "-p").map(|at| args[at + 1].clone());
+    assert_eq!(name, Some(format!("deckhand-{id}")), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-c"), "{args:?}");
+    let written = fs::read_to_string(&profile).unwrap();
+    assert!(written.contains("model_reasoning_effort = \"low\""), "{written}");
+    // As Codex saves the answer to its trust question.
+    let trust = "[projects.\"/some/folder\"]\ntrust_level = \"trusted\"\n";
+    fs::write(&profile, format!("{written}\n{trust}")).unwrap();
+    c.kill_and_wait(&id);
+    assert!(!profile.exists());
+    c.relaunch(&id, "fresh");
+    assert!(fs::read_to_string(&profile).unwrap().contains(trust));
+    // A daemon that crashed removed nothing; the next one does.
+    daemon.kill9();
+    wf(|| c.state(&id), |s| s["status"] == "exited");
+    assert!(!profile.exists());
+    assert!(mine.exists());
+    c.ok(json!({"type": "remove", "sessionId": id}));
 }
 
 // ported from tests/daemonFeatures.test.ts: Claude and Pi launch with exact native IDs; forks never type into Pi; legacy refs still resume

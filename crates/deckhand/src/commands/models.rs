@@ -1,20 +1,23 @@
 //! `deckhand models [--agent <agent>]` (not in the TS): the models each agent can be launched on with
-//! `deckhand new --model` or a plan's `model`. Pi and Antigravity list theirs (`pi --list-models`, `agy models`);
-//! Claude Code has no listing command, so its documented aliases stand in; Codex has none either.
+//! `deckhand new --model` or a plan's `model`. Pi, Antigravity and Codex list theirs (`pi --list-models`, `agy models`,
+//! `codex debug models`, with the efforts each takes); Claude Code has no listing command, so its documented aliases
+//! stand in.
 //!
 //! It needs no daemon: it runs the agents' own commands (bounded) on this machine.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use deckhand_core::agent_model::effort_levels;
 use deckhand_protocol::data::ProgramKey;
 use deckhand_sys::agent_version_check::{RunOptions, find_on_path, run_bounded};
 use serde::Serialize;
+use serde_json::Value;
 
 /// How long one agent's listing may take: `agy models` fetches its list over the network.
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Characters of a listing kept.
-const LIST_LIMIT: usize = 64 * 1024;
+/// Characters of a listing kept (Codex's catalog holds each model's instructions, about 1 MB in all).
+const LIST_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Claude Code's documented model aliases (code.claude.com, model configuration); any full model name works too.
 const CLAUDE_ALIASES: &[&str] = &[
@@ -34,7 +37,7 @@ const CLAUDE_ALIASES: &[&str] = &[
 pub struct ModelEntry {
     /// What `--model` takes.
     pub name: String,
-    /// The agent's own name for it, when it gives one (Antigravity).
+    /// The agent's own name for it (Antigravity), or the efforts it takes (Codex).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -86,6 +89,41 @@ pub fn parse_agy(output: &str) -> Vec<ModelEntry> {
             (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| ModelEntry {
                 name: name.to_owned(),
                 label: Some(label.trim().to_owned()).filter(|label| !label.is_empty()),
+            })
+        })
+        .collect()
+}
+
+/// `codex debug models`: the catalog as JSON; its listed models, each with the efforts it takes that Deckhand passes.
+/// Anything before the JSON (merged stderr) is skipped.
+pub fn parse_codex(output: &str) -> Vec<ModelEntry> {
+    let catalog = output
+        .match_indices('{')
+        .filter(|(at, _)| *at == 0 || output[..*at].ends_with('\n'))
+        .find_map(|(at, _)| {
+            serde_json::Deserializer::from_str(&output[at..])
+                .into_iter::<Value>()
+                .next()?
+                .ok()
+                .filter(|value| value["models"].is_array())
+        });
+    let Some(models) = catalog.as_ref().and_then(|catalog| catalog["models"].as_array()) else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter(|model| model["visibility"] == "list")
+        .filter_map(|model| {
+            let efforts: Vec<&str> = model["supported_reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level["effort"].as_str())
+                .filter(|effort| effort_levels(ProgramKey::Codex).contains(effort))
+                .collect();
+            Some(ModelEntry {
+                name: model["slug"].as_str()?.to_owned(),
+                label: (!efforts.is_empty()).then(|| efforts.join(", ")),
             })
         })
         .collect()
@@ -154,13 +192,12 @@ pub async fn agent_models(agent: ProgramKey) -> AgentModels {
             note: "Claude Code's aliases; a full model name (claude-opus-5-5) works too".to_owned(),
             error: None,
         },
-        ProgramKey::Codex => AgentModels {
+        ProgramKey::Codex => listed(
             agent,
-            models: Vec::new(),
-            note: "Codex lists no models: any name codex -m takes (its default is model in ~/.codex/config.toml)"
-                .to_owned(),
-            error: None,
-        },
+            listing("codex", &["debug", "models"]).await,
+            parse_codex,
+            "codex debug models, each with the efforts it takes",
+        ),
         ProgramKey::Pi => listed(
             agent,
             listing("pi", &["--list-models"]).await,
@@ -287,13 +324,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn codex_models_are_the_listed_ones_with_the_efforts_deckhand_passes() {
+        let output = concat!(
+            "WARNING: {odd} notice\n",
+            r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":"#,
+            r#"[{"effort":"low"},{"effort":"ultra"},{"effort":"persistent"}]},"#,
+            r#"{"slug":"codex-auto-review","visibility":"hide"},{"slug":"plain","visibility":"list"}]}"#,
+            "\n"
+        );
+        assert_eq!(
+            parse_codex(output),
+            [
+                ModelEntry {
+                    name: "gpt-6.3-astra".into(),
+                    label: Some("low, ultra".into())
+                },
+                entry("plain")
+            ]
+        );
+        assert!(parse_codex("error: unrecognized subcommand 'models'\n").is_empty());
+    }
+
     #[tokio::test]
-    async fn claude_and_codex_need_no_command() {
+    async fn claude_needs_no_command() {
         let claude = agent_models(ProgramKey::Claude).await;
         assert!(claude.models.iter().any(|model| model.name == "opus"));
         assert_eq!(claude.error, None);
-        let codex = agent_models(ProgramKey::Codex).await;
-        assert!(codex.models.is_empty());
-        assert_eq!(codex.error, None);
     }
 }

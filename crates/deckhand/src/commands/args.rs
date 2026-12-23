@@ -37,7 +37,7 @@ elsewhere, a top-level session of the current repository.
                       (default: the agent's own)
   --effort <level>    The effort to launch it with: claude low|medium|high|xhigh|max; pi (thinking)
                       off|minimal|low|medium|high|xhigh|max; agy none|low|medium|high|xhigh|max, with a model's
-                      base name (gemini-4-neon); not codex (default: the agent's own)
+                      base name (gemini-4-neon); codex low|medium|high|xhigh|max|ultra (default: the agent's own)
   --title <title>     The session's name: 2-4 words naming the work, not a sentence (default: the task's title,
                       else the prompt's first sentence)
   --task <id>         Start on a line from `deckhand task list` that nobody is on: the session is on it (the
@@ -217,10 +217,11 @@ Prints the guide to these commands for agents running in a Deckhand session.";
 pub const MODELS_USAGE: &str = "\
 Usage: deckhand models [--agent claude|codex|pi|agy] [--json]
 
-Lists the models each agent can be launched on, for deckhand new --model and a plan's model: Pi's and Antigravity's
-own lists (pi --list-models, agy models), Claude Code's aliases; Codex lists none. Needs no daemon.
+Lists the models each agent can be launched on, for deckhand new --model and a plan's model: Pi's, Antigravity's and
+Codex's own lists (pi --list-models, agy models, codex debug models with the efforts each takes), Claude Code's
+aliases. Needs no daemon.
 
-  --agent <agent>  Only that agent's (pi and agy are asked, which takes a few seconds)
+  --agent <agent>  Only that agent's (all but claude are asked, which takes a few seconds)
   --json           Print them as JSON";
 
 /// One command and whether `--json` was given.
